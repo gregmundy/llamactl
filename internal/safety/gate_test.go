@@ -67,6 +67,9 @@ func TestCheckAdd_FileLargerThanFree(t *testing.T) {
 	if got.Allow {
 		t.Errorf("expected Allow=false, got %+v", got)
 	}
+	if !strings.Contains(got.Reason, "shortfall") {
+		t.Errorf("Reason missing shortfall: %q", got.Reason)
+	}
 }
 
 func TestCheckAdd_ProbeErrorFailsClosed(t *testing.T) {
@@ -89,5 +92,8 @@ func TestCheckAdd_ProbeError_ForceProceeds(t *testing.T) {
 	})
 	if !got.Allow {
 		t.Errorf("Force should override probe error: %+v", got)
+	}
+	if got.Reason == "" {
+		t.Error("Force should preserve Reason for stderr warning")
 	}
 }

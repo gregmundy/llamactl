@@ -53,10 +53,12 @@ func decide(force bool, reason, suggestion string) Decision {
 	return Decision{Allow: false, Reason: reason, Suggestion: suggestion}
 }
 
-// formatAddReason is a temporary stub — replaced in Task 7 with the
-// full spec §6 diagnostic block.
-func formatAddReason(filename, destDir string, fileSize, free, headroom int64) string {
+// formatAddReason is a temporary stub. Task 7 replaces it with the
+// full multi-line diagnostic from spec §6.3. The "shortfall" wording
+// is preserved here so gate_test.go contract assertions still apply.
+func formatAddReason(filename, _ string, fileSize, free, headroom int64) string {
 	shortfall := fileSize + headroom - free
+	remaining := max(free-fileSize, int64(0))
 	return fmt.Sprintf("downloading %s would leave only %d bytes free (shortfall %d bytes, headroom %d bytes)",
-		filename, free-fileSize, shortfall, headroom)
+		filename, remaining, shortfall, headroom)
 }
