@@ -141,21 +141,19 @@ func finishAdd(ctx context.Context, d *Deps, id, repoID string, quant models.Qua
 	if d.Config != nil && d.Config.StorageHeadroomGiB > 0 {
 		headroomGiB = d.Config.StorageHeadroomGiB
 	}
-	if d.DiskProbe != nil {
-		decision := safety.CheckAdd(d.DiskProbe, safety.AddRequest{
-			Filename:      file,
-			DestDir:       destDir,
-			FileSize:      totalSize,
-			HeadroomBytes: int64(headroomGiB) << 30,
-			Force:         force,
-		})
-		if !decision.Allow {
-			return fmt.Errorf("%w: %s\n%s", ErrUserError, decision.Reason, decision.Suggestion)
-		}
-		if decision.Reason != "" {
-			// --force path: warn but proceed.
-			fmt.Fprintln(d.Stderr, decision.Reason)
-		}
+	decision := safety.CheckAdd(d.DiskProbe, safety.AddRequest{
+		Filename:      file,
+		DestDir:       destDir,
+		FileSize:      totalSize,
+		HeadroomBytes: int64(headroomGiB) << 30,
+		Force:         force,
+	})
+	if !decision.Allow {
+		return fmt.Errorf("%w: %s\n%s", ErrUserError, decision.Reason, decision.Suggestion)
+	}
+	if decision.Reason != "" {
+		// --force path: warn but proceed.
+		fmt.Fprintln(d.Stderr, decision.Reason)
 	}
 
 	req := download.Request{

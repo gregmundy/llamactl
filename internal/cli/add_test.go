@@ -40,6 +40,7 @@ func makeDeps(t *testing.T) (*Deps, *fakeHFClient, *fakeDownloader, *fakeModelSt
 	store := newFakeModelStore()
 
 	d := &Deps{
+		DiskProbe:        &fakeDiskProbe{free: 100 << 30}, // 100 GiB — generous default; tests that exercise the gate override this
 		HardwareDetector: fakeHardwareDetector{Info: hardware.Info{RAMBytes: 16 * (1 << 30)}},
 		HardwareJSONPath: filepath.Join(configDir, "hardware.json"),
 		HFClient:         hfc,
@@ -207,6 +208,7 @@ func makeHFPathDeps(t *testing.T, body []byte) (*Deps, *fakeHFClient, *fakeDownl
 	dl := &fakeDownloader{HFClient: hfc}
 	store := newFakeModelStore()
 	d := &Deps{
+		DiskProbe:        &fakeDiskProbe{free: 100 << 30}, // 100 GiB — generous default; tests that exercise the gate override this
 		HardwareDetector: fakeHardwareDetector{Info: hardware.Info{RAMBytes: 16 * (1 << 30)}},
 		HardwareJSONPath: filepath.Join(configDir, "hardware.json"),
 		HFClient:         hfc,
@@ -295,6 +297,7 @@ func TestAddHFPath_AcceptsCommunityDynamicQuant(t *testing.T) {
 	dl := &fakeDownloader{HFClient: hfc}
 	store := newFakeModelStore()
 	d := &Deps{
+		DiskProbe:        &fakeDiskProbe{free: 100 << 30}, // 100 GiB — generous default; tests that exercise the gate override this
 		HardwareDetector: fakeHardwareDetector{Info: hardware.Info{RAMBytes: 16 * (1 << 30)}},
 		HardwareJSONPath: filepath.Join(configDir, "hardware.json"),
 		HFClient:         hfc,
@@ -395,6 +398,7 @@ func TestAddHFPath_CollisionWithPreferredID(t *testing.T) {
 	}
 	store := newFakeModelStore()
 	d := &Deps{
+		DiskProbe:        &fakeDiskProbe{free: 100 << 30}, // 100 GiB — generous default; tests that exercise the gate override this
 		HardwareDetector: fakeHardwareDetector{Info: hardware.Info{RAMBytes: 16 * (1 << 30)}},
 		HardwareJSONPath: filepath.Join(configDir, "hardware.json"),
 		HFClient:         hfc,
@@ -437,16 +441,16 @@ func TestAdd_StorageGate_Blocks(t *testing.T) {
 }
 
 // TestAdd_StorageGate_ForceProceeds verifies that --force bypasses the storage
-// gate and the command does NOT return a "shortfall" error.
+// gate and the command succeeds end-to-end (fakeDownloader is deterministic).
 func TestAdd_StorageGate_ForceProceeds(t *testing.T) {
 	d, _, _, _, _ := makeDeps(t)
 	d.DiskProbe = &fakeDiskProbe{free: 0}
 
 	_, _, err := runRoot(t, d, "add", "--force", "qwen2.5-7b-instruct")
-	// The gate should not block. A downstream error (e.g. missing body) is
-	// acceptable; only a "shortfall" gate error is not.
-	if err != nil && strings.Contains(err.Error(), "shortfall") {
-		t.Errorf("--force should bypass the storage gate; got: %v", err)
+	// fakeDownloader always succeeds when the body is wired (it is in makeDeps),
+	// so the entire command should succeed — not just avoid a "shortfall" error.
+	if err != nil {
+		t.Errorf("--force should bypass the storage gate and succeed; got: %v", err)
 	}
 }
 

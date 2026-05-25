@@ -146,6 +146,7 @@ func TestIntegrationPhase2AddListRemove(t *testing.T) {
 	store := models.NewFileStore(filepath.Join(configDir, "models"))
 
 	d := &Deps{
+		DiskProbe:        &fakeDiskProbe{free: 100 << 30}, // 100 GiB — generous default
 		HardwareDetector: fakeHardwareDetector{Info: hardware.Info{RAMBytes: 16 * (1 << 30)}},
 		HardwareJSONPath: filepath.Join(configDir, "hardware.json"),
 		HFClient:         hfClient,
@@ -222,6 +223,7 @@ func TestIntegrationPhase25AddHFPath(t *testing.T) {
 	hfClient := hf.NewClient(ts.URL, hf.NewCache(cacheDir), nil)
 	store := models.NewFileStore(filepath.Join(configDir, "models"))
 	d := &Deps{
+		DiskProbe:        &fakeDiskProbe{free: 100 << 30}, // 100 GiB — generous default
 		HardwareDetector: fakeHardwareDetector{Info: hardware.Info{RAMBytes: 16 * (1 << 30)}},
 		HardwareJSONPath: filepath.Join(configDir, "hardware.json"),
 		HFClient:         hfClient,
