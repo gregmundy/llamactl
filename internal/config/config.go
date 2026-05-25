@@ -27,6 +27,16 @@ type Config struct {
 	TelemetryPort     int    `yaml:"telemetry_port"`
 	TelemetryHost     string `yaml:"telemetry_host"`
 	TelemetryInterval string `yaml:"telemetry_interval"`
+
+	// Safety-gate thresholds. Zero means "use the default at the call
+	// site". Values are in GiB; the sanity cap is 64 for both fields.
+	//
+	// MemoryReserveGiB is the minimum free unified memory that must
+	// remain after loading a model. Default applied at call site: 1 GiB.
+	MemoryReserveGiB int `yaml:"memory_reserve_gib,omitempty"`
+	// StorageHeadroomGiB is the minimum free disk space that must remain
+	// after a model download. Default applied at call site: 2 GiB.
+	StorageHeadroomGiB int `yaml:"storage_headroom_gib,omitempty"`
 }
 
 // Load reads path and returns the parsed Config. A missing file is not an

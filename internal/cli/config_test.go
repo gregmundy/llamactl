@@ -218,6 +218,74 @@ func TestConfigSetTelemetryPortValidation(t *testing.T) {
 	}
 }
 
+func TestConfigSet_MemoryReserveGiB_Validation(t *testing.T) {
+	cases := []struct {
+		value   string
+		wantErr bool
+	}{
+		{"0", false},
+		{"6", false},
+		{"64", false},
+		{"-1", true},
+		{"65", true},
+		{"not-a-number", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			tempDir := t.TempDir()
+			cfgPath := filepath.Join(tempDir, "config.yaml")
+			d := &Deps{Config: &config.Config{}, ConfigPath: cfgPath, Stdout: io.Discard, Stderr: io.Discard}
+			cmd := newConfigCmd(d)
+			// Use "--" so negative values aren't parsed as flags.
+			cmd.SetArgs([]string{"set", "memory_reserve_gib", "--", tc.value})
+			err := cmd.Execute()
+			if tc.wantErr {
+				if err == nil || !errors.Is(err, ErrUserError) {
+					t.Fatalf("value %q: expected ErrUserError, got %v", tc.value, err)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("value %q: unexpected error: %v", tc.value, err)
+				}
+			}
+		})
+	}
+}
+
+func TestConfigSet_StorageHeadroomGiB_Validation(t *testing.T) {
+	cases := []struct {
+		value   string
+		wantErr bool
+	}{
+		{"0", false},
+		{"6", false},
+		{"64", false},
+		{"-1", true},
+		{"65", true},
+		{"not-a-number", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			tempDir := t.TempDir()
+			cfgPath := filepath.Join(tempDir, "config.yaml")
+			d := &Deps{Config: &config.Config{}, ConfigPath: cfgPath, Stdout: io.Discard, Stderr: io.Discard}
+			cmd := newConfigCmd(d)
+			// Use "--" so negative values aren't parsed as flags.
+			cmd.SetArgs([]string{"set", "storage_headroom_gib", "--", tc.value})
+			err := cmd.Execute()
+			if tc.wantErr {
+				if err == nil || !errors.Is(err, ErrUserError) {
+					t.Fatalf("value %q: expected ErrUserError, got %v", tc.value, err)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("value %q: unexpected error: %v", tc.value, err)
+				}
+			}
+		})
+	}
+}
+
 func TestConfigSetTelemetryIntervalValidation(t *testing.T) {
 	tempDir := t.TempDir()
 	cfgPath := filepath.Join(tempDir, "config.yaml")
