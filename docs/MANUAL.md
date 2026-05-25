@@ -1,6 +1,6 @@
 # llamactl — User Manual
 
-**Version:** v1.7.0
+**Version:** v1.7.1
 **Date:** 2026-05-25
 **Audience:** Product manager sign-off + end users.
 
@@ -922,6 +922,7 @@ The PRD called out the following as **out of scope** for v1. Re-elevation in lat
 | v1.6.0 | 2026-05-16 | New sidecar `llamactl-telemetryd` exposes a JSON `/v1/telemetry` endpoint (installed-model list + per-running model name/size/state/tok-s/uptime) over HTTP for consumption by external dashboards on other hosts. Managed via `llamactl telemetry enable/disable/status`. Bearer auth reuses `api_key`. Added `--metrics` to every recipe (graceful degrade for older serves). Doctor: 14 → 15 checks. |
 | v1.6.1 | 2026-05-16 | Hotfix: telemetryd now forwards `api_key` as Bearer when scraping backend `llama-server` instances. Previously, when llamactl was configured with `api_key`, `serve --detach` propagated `--api-key` to each backend, which then required Bearer for `/health`/`/slots`/`/metrics`; the telemetry daemon scraped without it → all running backends appeared as `state: "unreachable"`. |
 | v1.7.0 | 2026-05-25 | Pre-flight memory + storage gates on `serve` and `add`; `fit` advisory warning when running state would block the recommendation. New `--force` flag on `serve` and `add`. Config keys `memory_reserve_gib` and `storage_headroom_gib`. |
+| v1.7.1 | 2026-05-25 | Hotfix: `fit` and `add` now skip `mtp-` (Multi-Token-Prediction) auxiliary GGUFs that ship alongside real weights in some repos. Pre-fix, `add --quant Q8_0` against such a repo silently installed a tiny draft instead of the real model. |
 
 ---
 
