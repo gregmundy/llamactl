@@ -26,7 +26,7 @@ func TestFormatServeReason_RunningSet(t *testing.T) {
 		"would exceed your memory budget",
 		"budget", "in use", "this model", "total", "over by",
 		"gemma-4-e4b-it", "qwen3-1.7b",
-		"24.0 GiB physical", "ctx=32768",
+		"ctx=32768",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("formatServeReason missing %q\n---\n%s\n---", want, got)
@@ -75,7 +75,7 @@ func TestFormatFitWarning(t *testing.T) {
 		{ID: "gemma-4-e4b-it", RSS: 5 * GiB},
 		{ID: "qwen3-1.7b", RSS: int64(2.2 * float64(gib))},
 	}
-	got := FormatFitWarning(18*GiB, int64(7.2*float64(gib)), int64(8.3*float64(gib)), runs)
+	got := FormatFitWarning(18*GiB, int64(7.2*float64(gib)), int64(12.3*float64(gib)), runs)
 	for _, want := range []string{
 		"warning",
 		"would NOT start",

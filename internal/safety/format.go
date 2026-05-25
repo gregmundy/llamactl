@@ -21,6 +21,13 @@ func humanGiB(b int64) string {
 	return fmt.Sprintf("%.1f GiB", float64(b)/gib)
 }
 
+// memGiB renders bytes as "X.Y" (one decimal, no unit) for use in
+// formula displays where the unit appears once on a sibling term.
+func memGiB(b int64) string {
+	const GiB = float64(int64(1) << 30)
+	return fmt.Sprintf("%.1f", float64(b)/GiB)
+}
+
 // formatServeReason builds the multi-line memory-gate diagnostic block
 // shown when serving modelID would exceed the memory budget.
 //
@@ -29,8 +36,12 @@ func humanGiB(b int64) string {
 func formatServeReason(modelID string, budget, used, est, mem, reserve int64, ctx int, fileSize int64, runs []Run) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "llamactl: serving %s would exceed your memory budget.\n\n", modelID)
-	fmt.Fprintf(&sb, "  budget     %9s  (min of %s − %s reserve, %s × 0.85)\n",
-		humanGiB(budget), humanGiB(mem), humanGiB(reserve), humanGiB(mem))
+	if len(runs) == 0 {
+		fmt.Fprintf(&sb, "  budget     %9s\n", humanGiB(budget))
+	} else {
+		fmt.Fprintf(&sb, "  budget     %9s  (min of %s − %s reserve, %s × 0.85)\n",
+			humanGiB(budget), memGiB(mem), humanGiB(reserve), memGiB(mem))
+	}
 
 	if len(runs) == 0 {
 		fmt.Fprintf(&sb, "  in use     %9s\n", "0 B")
@@ -49,8 +60,8 @@ func formatServeReason(modelID string, budget, used, est, mem, reserve int64, ct
 	if fileSize > 0 {
 		multiplier = float64(est) / float64(fileSize)
 	}
-	fmt.Fprintf(&sb, "  this model %9s  (%s × %.1f at ctx=%d, %s physical)\n",
-		humanGiB(est), humanGiB(fileSize), multiplier, ctx, humanGiB(mem))
+	fmt.Fprintf(&sb, "  this model %9s  (%s × %.1f at ctx=%d)\n",
+		humanGiB(est), humanGiB(fileSize), multiplier, ctx)
 	fmt.Fprintln(&sb, "  ─────────")
 	fmt.Fprintf(&sb, "  total      %9s  → over by %s\n", humanGiB(used+est), humanGiB(used+est-budget))
 	return sb.String()
@@ -78,6 +89,10 @@ func formatAddReason(filename, destDir string, fileSize, free, headroom int64) s
 //
 // Spec §6.4. Called when a fit recommendation would not actually start
 // given the currently running model set.
+//
+// runs is currently unused inside the warning text but is plumbed so a
+// future revision can name a specific entry to stop (e.g., "stop
+// gemma-4-e4b-it to free 5.0 GiB").
 func FormatFitWarning(budget, used, est int64, runs []Run) string {
 	over := used + est - budget
 	var sb strings.Builder
