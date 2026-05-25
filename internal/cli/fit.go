@@ -175,8 +175,10 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 				if !strings.HasSuffix(lower, ".gguf") {
 					continue
 				}
-				if strings.Contains(lower, "mmproj") {
-					// Multimodal projector (CLIP/vision component) — not a standalone model.
+				if isAuxiliaryGGUF(f.RFilename) {
+					// Multimodal projector, multi-token-prediction draft, etc. —
+					// auxiliary files that share a repo with the real model weights
+					// but are not themselves a standalone model.
 					continue
 				}
 				if strings.Contains(f.RFilename, "-of-") {

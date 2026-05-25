@@ -242,12 +242,17 @@ func ensureHardware(ctx context.Context, d *Deps) (hardware.Info, error) {
 }
 
 // findQuantFile looks for a sibling whose filename contains the quant
-// (case-insensitive) and is a .gguf file. Rejects multi-shard (-N-of-M).
+// (case-insensitive) and is a .gguf file. Rejects multi-shard (-N-of-M)
+// and skips auxiliary files (mmproj, mtp-) that share a repo with the
+// real model weights but aren't themselves standalone models.
 func findQuantFile(repo hf.Repo, quant models.Quant) (file, sha string, size int64, err error) {
 	qLower := strings.ToLower(string(quant))
 	available := make([]string, 0, len(repo.Siblings))
 	for _, s := range repo.Siblings {
 		if !strings.HasSuffix(strings.ToLower(s.RFilename), ".gguf") {
+			continue
+		}
+		if isAuxiliaryGGUF(s.RFilename) {
 			continue
 		}
 		available = append(available, s.RFilename)
