@@ -34,12 +34,9 @@ func MemoryBudget(memsize, reserveBytes int64) int64 {
 	}
 	absolute := memsize - reserveBytes
 	fractional := int64(float64(memsize) * safetyFraction)
-	min := absolute
-	if fractional < min {
-		min = fractional
-	}
-	if min < 0 {
+	result := min(absolute, fractional)
+	if result < 0 {
 		return 0
 	}
-	return min
+	return result
 }
