@@ -114,9 +114,10 @@ func main() {
 	logsDir := filepath.Join(paths.Home, "Library", "Logs", "llamactl")
 
 	launchdSvc := &launchd.Service{Runner: run, UID: os.Getuid()}
+	procInspector := &proc.Inspector{Runner: run}
 	deps.LaunchdService = &cli.LaunchdServiceAdapter{Service: launchdSvc, AgentsDir: launchAgentsDir}
 	deps.PortAllocator = proc.Allocator{}
-	deps.ProcInspector = &proc.Inspector{Runner: run}
+	deps.ProcInspector = procInspector
 	deps.TokRateReader = &proc.TailRate{}
 	deps.Runner = run
 	deps.LaunchAgentsDir = launchAgentsDir
@@ -124,8 +125,8 @@ func main() {
 
 	deps.RunningSetProbe = &safety.LaunchdProbe{
 		Lister:    safety.LaunchdAdapter{},
-		Resolver:  &launchd.Service{Runner: run, UID: os.Getuid()},
-		Inspector: &proc.Inspector{Runner: run},
+		Resolver:  launchdSvc,
+		Inspector: procInspector,
 		PlistDir:  launchAgentsDir,
 	}
 	deps.DiskProbe = safety.StatfsProbe{}
