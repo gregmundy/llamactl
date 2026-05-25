@@ -32,10 +32,10 @@ type Config struct {
 	// site". Values are in GiB; the sanity cap is 64 for both fields.
 	//
 	// MemoryReserveGiB is the minimum free unified memory that must
-	// remain after loading a model. Default applied at call site: 1 GiB.
+	// remain after loading a model. Default applied at call site: 6 GiB.
 	MemoryReserveGiB int `yaml:"memory_reserve_gib,omitempty"`
 	// StorageHeadroomGiB is the minimum free disk space that must remain
-	// after a model download. Default applied at call site: 2 GiB.
+	// after a model download. Default applied at call site: 1 GiB.
 	StorageHeadroomGiB int `yaml:"storage_headroom_gib,omitempty"`
 }
 
