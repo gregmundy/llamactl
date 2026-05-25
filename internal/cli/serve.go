@@ -16,6 +16,7 @@ import (
 	"github.com/gregmundy/llamactl/internal/models"
 	"github.com/gregmundy/llamactl/internal/platform"
 	"github.com/gregmundy/llamactl/internal/recipes"
+	"github.com/gregmundy/llamactl/internal/safety"
 	"github.com/gregmundy/llamactl/internal/server"
 	"github.com/spf13/cobra"
 )
@@ -49,6 +50,7 @@ func newServeCmd(d *Deps) *cobra.Command {
 	var detach bool
 	var draftID string
 	var runName string
+	var forceFlag bool
 	cmd := &cobra.Command{
 		Use:   "serve <model-id>",
 		Short: "Start llama-server for an installed model",
@@ -64,7 +66,7 @@ func newServeCmd(d *Deps) *cobra.Command {
 			if err := validateRunName(name); err != nil {
 				return err
 			}
-			return runServe(cmd.Context(), d, args[0], name, port, recipe, detach, draftID)
+			return runServe(cmd.Context(), d, args[0], name, port, recipe, detach, draftID, forceFlag)
 		},
 	}
 	cmd.Flags().IntVar(&port, "port", 8080, "TCP port for the OpenAI-compatible endpoint")
@@ -72,6 +74,7 @@ func newServeCmd(d *Deps) *cobra.Command {
 	cmd.Flags().BoolVar(&detach, "detach", false, "register a launchd LaunchAgent and return")
 	cmd.Flags().StringVar(&draftID, "draft", "", "draft model id for speculative decoding (must be installed)")
 	cmd.Flags().StringVar(&runName, "name", "", "run name (defaults to <model-id>; lets you run the same model multiple times in parallel)")
+	cmd.Flags().BoolVar(&forceFlag, "force", false, "bypass the memory gate (you've been warned)")
 
 	// Tab completion: positional is an installed model id; --recipe is a
 	// small static set; --draft is also an installed id but filters out
@@ -88,7 +91,7 @@ func newServeCmd(d *Deps) *cobra.Command {
 	return cmd
 }
 
-func runServe(ctx context.Context, d *Deps, id, name string, requestedPort int, recipeName string, detach bool, draftID string) error {
+func runServe(ctx context.Context, d *Deps, id, name string, requestedPort int, recipeName string, detach bool, draftID string, force bool) error {
 	meta, err := d.ModelStore.Get(ctx, id)
 	if err != nil {
 		return fmt.Errorf("%w: model %q is not installed; run `llamactl add %s`", ErrUserError, id, id)
@@ -157,6 +160,41 @@ func runServe(ctx context.Context, d *Deps, id, name string, requestedPort int, 
 			// Warning band (Ok=true but Reason non-empty): print to stderr, continue.
 			fmt.Fprintf(d.Stderr, "llamactl: warning: %s\n", verdict.Reason)
 		}
+	}
+
+	// Memory gate: refuse to start if load estimate + running RSS exceeds budget.
+	// Runs after model, hardware, and recipe are resolved — all four inputs
+	// (fileSize, arch, effectiveCtx, memsize) are in scope here. Runs before
+	// port allocation and before any plist/exec branch.
+	//
+	// effectiveCtx mirrors the capping logic in recipes.FlagsFor so the gate
+	// uses the same context size that llama-server will actually receive.
+	effectiveCtx := recipe.CtxSize
+	if model.MaxCtx > 0 && model.MaxCtx < effectiveCtx {
+		effectiveCtx = model.MaxCtx
+	}
+	fileSize := int64(0)
+	if fi, err := os.Stat(meta.GGUFPath); err == nil {
+		fileSize = fi.Size()
+	}
+	reserve := safety.DefaultReserveBytes
+	if d.Config != nil && d.Config.MemoryReserveGiB > 0 {
+		reserve = int64(d.Config.MemoryReserveGiB) << 30
+	}
+	decision := safety.CheckServe(ctx, d.RunningSetProbe, safety.ServeRequest{
+		ModelID:      meta.ID,
+		FileSize:     fileSize,
+		Arch:         meta.Arch,
+		Ctx:          effectiveCtx,
+		Memsize:      int64(hw.RAMBytes),
+		ReserveBytes: reserve,
+		Force:        force,
+	})
+	if !decision.Allow {
+		return fmt.Errorf("%w: %s\n%s", ErrUserError, decision.Reason, decision.Suggestion)
+	}
+	if decision.Reason != "" {
+		fmt.Fprintln(d.Stderr, decision.Reason)
 	}
 
 	// Build the skip list of ports already claimed by sibling

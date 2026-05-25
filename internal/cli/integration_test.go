@@ -320,6 +320,7 @@ func TestIntegrationPhase3DetachedRoundtrip(t *testing.T) {
 		PortAllocator:    proc.Allocator{},
 		ProcInspector:    &fakeProcInspector{RSSByPID: map[int]int64{4242: 1024 * 1024}, UptimeByPID: map[int]time.Duration{4242: time.Minute}},
 		TokRateReader:    &fakeTokRateReader{},
+		RunningSetProbe:  &fakeRunningSetProbe{}, // empty; gate passes trivially (model file absent → fileSize=0)
 		LaunchAgentsDir:  filepath.Join(tmp, "LaunchAgents"),
 		LogsDir:          filepath.Join(tmp, "Logs"),
 		Now:              fakeNow,
@@ -389,6 +390,7 @@ func TestIntegrationPhase4ForegroundGracefulShutdown(t *testing.T) {
 		PortAllocator:    proc.Allocator{},
 		ProcInspector:    &fakeProcInspector{},
 		TokRateReader:    &fakeTokRateReader{},
+		RunningSetProbe:  &fakeRunningSetProbe{}, // empty; gate passes trivially (model file absent → fileSize=0)
 		LaunchAgentsDir:  filepath.Join(tmp, "LaunchAgents"),
 		LogsDir:          logsDir,
 		Now:              fakeNow,
