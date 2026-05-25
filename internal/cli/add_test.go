@@ -466,6 +466,71 @@ func TestAdd_StorageGate_PlentyOfDisk(t *testing.T) {
 	}
 }
 
+// TestAddHFPath_SkipsAuxiliaryMTPFile covers the v1.7.1 fix: bartowski
+// (and similar) ship a multi-token-prediction speculative draft alongside
+// the real Q8_0 weights — e.g., the repo contains both
+//   - Qwen_Qwen3.6-35B-A3B-Q8_0.gguf      (37.8 GB, real weights)
+//   - mtp-Qwen_Qwen3.6-35B-A3B-Q8_0.gguf  (1.99 GB, MTP draft)
+//
+// Pre-fix, findQuantFile's substring match on "q8_0" returned the first
+// hit; mtp- sorts before Qwen_ lexically, so `add --quant Q8_0` would
+// silently install a 2 GB draft that llama-server can't load standalone.
+// The fix: isAuxiliaryGGUF skips mtp- prefixed files.
+func TestAddHFPath_SkipsAuxiliaryMTPFile(t *testing.T) {
+	body := mustGGUFBody(t, "qwen3", 35_000_000_000)
+	sum := sha256.Sum256(body)
+	shaHex := hex.EncodeToString(sum[:])
+
+	shared := t.TempDir()
+	configDir := t.TempDir()
+	hfc := &fakeHFClient{
+		Repos: map[string]hf.Repo{
+			"bartowski/Qwen_Qwen3.6-35B-A3B-GGUF": {
+				ID: "bartowski/Qwen_Qwen3.6-35B-A3B-GGUF",
+				Siblings: []hf.File{
+					// mtp- listed FIRST — without the auxiliary filter, the
+					// substring match on q8_0 would pick this 2 GB draft.
+					{RFilename: "mtp-Qwen_Qwen3.6-35B-A3B-Q8_0.gguf", LFS: &hf.LFSInfo{SHA256: "deadbeef", Size: 1_989_597_056}},
+					// Real Q8_0 weights — this is what `add` must pick.
+					{RFilename: "Qwen_Qwen3.6-35B-A3B-Q8_0.gguf", LFS: &hf.LFSInfo{SHA256: shaHex, Size: int64(len(body))}},
+				},
+			},
+		},
+		Bytes: map[string][]byte{
+			"bartowski/Qwen_Qwen3.6-35B-A3B-GGUF/Qwen_Qwen3.6-35B-A3B-Q8_0.gguf": body,
+		},
+	}
+	dl := &fakeDownloader{HFClient: hfc}
+	store := newFakeModelStore()
+	d := &Deps{
+		DiskProbe:        &fakeDiskProbe{free: 200 << 30}, // 200 GiB — large enough for the 35B sparse body
+		HardwareDetector: fakeHardwareDetector{Info: hardware.Info{RAMBytes: 64 * (1 << 30)}},
+		HardwareJSONPath: filepath.Join(configDir, "hardware.json"),
+		HFClient:         hfc,
+		Downloader:       dl,
+		QuantSelector:    SelectorAdapter{},
+		ModelStore:       store,
+		FS:               OSFileSystem{},
+		ModelsConfigDir:  filepath.Join(configDir, "models"),
+		SharedModelsDir:  shared,
+		Now:              fakeNow,
+	}
+
+	if _, _, err := runRoot(t, d, "add", "bartowski/Qwen_Qwen3.6-35B-A3B-GGUF", "--quant", "Q8_0"); err != nil {
+		t.Fatalf("expected add to succeed picking the real Q8_0 file; got: %v", err)
+	}
+
+	got, ok := store.M["qwen_qwen3.6-35b-a3b"]
+	if !ok {
+		t.Fatalf("metadata not persisted; have: %v", keys(store.M))
+	}
+	// The recorded SHA must be the REAL weights' SHA, not the mtp draft's.
+	if got.SHA256 != shaHex {
+		t.Errorf("recorded SHA = %q, want real-weights SHA %q (mtp draft was picked)",
+			got.SHA256, shaHex)
+	}
+}
+
 // keys returns the map keys for friendlier error messages.
 func keys(m map[string]models.Metadata) []string {
 	out := make([]string, 0, len(m))

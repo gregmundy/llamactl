@@ -638,3 +638,40 @@ func seedSpec(t *testing.T, store *fakeModelStore, id string, arch models.Arch, 
 		t.Fatal(err)
 	}
 }
+
+// TestFit_SkipsAuxiliaryMTPFile is the v1.7.1 fit-side counterpart to
+// TestAddHFPath_SkipsAuxiliaryMTPFile. The bartowski Q8_0 of qwen3.6-35b
+// ships alongside a 2 GB mtp- draft; pre-fix, fit recommended the draft's
+// size for the row (showing 2.0 GB instead of the real ~38 GB). The
+// recommendation then propagated into the advisory warning via
+// rows[0].sizeBytes, neutering the warning.
+func TestFit_SkipsAuxiliaryMTPFile(t *testing.T) {
+	hits := []hf.SearchHit{{ID: "bartowski/Qwen_Qwen3.6-35B-A3B-GGUF"}}
+	repos := map[string]hf.Repo{
+		"bartowski/Qwen_Qwen3.6-35B-A3B-GGUF": {Siblings: []hf.File{
+			// mtp- draft first (sorts before real lexically). Without the
+			// auxiliary filter this would dominate the row.
+			{RFilename: "mtp-Qwen_Qwen3.6-35B-A3B-Q8_0.gguf", LFS: &hf.LFSInfo{Size: 1_989_597_056, SHA256: "draft"}},
+			// Real Q8_0 weights.
+			{RFilename: "Qwen_Qwen3.6-35B-A3B-Q8_0.gguf", LFS: &hf.LFSInfo{Size: 37_812_647_552, SHA256: "real"}},
+		}},
+	}
+	d := buildFitTestDeps(t, hits, repos, hardware.Info{RAMBytes: 64 << 30})
+	var out bytes.Buffer
+	d.Stdout = &out
+	cmd := newFitCmd(d)
+	cmd.SetArgs([]string{"qwen3.6-35b"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := out.String()
+	// Real weights are 37.8 GB, draft is 1.99 GB. The output table prints
+	// sizes as "%.1f GB" so 37.8 must appear; 2.0 must not (the only place
+	// 2.0 GB could come from is the auxiliary draft).
+	if !strings.Contains(s, "37.8 GB") {
+		t.Errorf("expected real Q8_0 size (37.8 GB) in output; got:\n%s", s)
+	}
+	if strings.Contains(s, "2.0 GB") || strings.Contains(s, "1.9 GB") {
+		t.Errorf("auxiliary mtp draft slipped into the fit output:\n%s", s)
+	}
+}
