@@ -404,10 +404,12 @@ storage_headroom_gib     (unset)
 
 **`memory_reserve_gib`** — integer in [0, 64]; default 6.
 The number of GiB to reserve for the OS when computing the memory budget for the `serve` and `fit` gates. Lower this on headless boxes that don't run a desktop; raise it if you keep heavy background apps open. See §15 (Safety gates) for the full budget formula.
+Setting `0` reverts to the default (6 GiB). Out-of-range values (`<0` or `>64`) are clamped on load.
 Example: `llamactl config set memory_reserve_gib 4`
 
 **`storage_headroom_gib`** — integer in [0, 64]; default 1.
 The number of GiB to leave free on disk after a downloaded GGUF. The `add` storage gate refuses downloads that would consume more than `free - storage_headroom_gib`. See §15 (Safety gates).
+Setting `0` reverts to the default (1 GiB). Out-of-range values (`<0` or `>64`) are clamped on load.
 Example: `llamactl config set storage_headroom_gib 2`
 
 ### 4.13 `llamactl cache prune`

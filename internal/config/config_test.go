@@ -182,6 +182,26 @@ func TestConfig_NewKeysRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLoad_ClampsSafetyKnobs(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	// Hand-edited config with out-of-range values.
+	if err := os.WriteFile(path, []byte(
+		"memory_reserve_gib: 999\nstorage_headroom_gib: -5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.MemoryReserveGiB != 64 {
+		t.Errorf("MemoryReserveGiB = %d, want 64 (clamped)", cfg.MemoryReserveGiB)
+	}
+	if cfg.StorageHeadroomGiB != 0 {
+		t.Errorf("StorageHeadroomGiB = %d, want 0 (clamped)", cfg.StorageHeadroomGiB)
+	}
+}
+
 func TestLoad_RejectsMalformedYAML(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
