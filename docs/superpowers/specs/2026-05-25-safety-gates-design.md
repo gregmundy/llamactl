@@ -120,19 +120,23 @@ type RunningSetProbe interface {
     List(ctx context.Context) ([]Run, error)
 }
 
-// LaunchdProbe is the production adapter. Reuses two existing primitives:
-//   - launchd.ListRunningServices(plistDir)   (added in v1.6.0 for telemetryd)
-//   - proc.Inspector.RSS(pid)                 (added in v1.6.0 for telemetryd)
-// No telemetryd dependency — the gate must work for users who never
-// enabled the telemetry sidecar.
+// LaunchdProbe is the production adapter. Reuses three existing
+// primitives from v1.6.0:
+//   - launchd.ListRunningServices(plistDir)        (plist scan)
+//   - launchd.Service.Print(ctx, label) → PID      (live launchctl state)
+//   - proc.Inspector.RSS(pid)                      (kernel RSS)
+// The Resolver indirection is necessary because RunningService carries
+// Port and Args but not PID — PID lives in launchctl state, not in the
+// plist file. No telemetryd dependency.
 type LaunchdProbe struct {
     Lister    LaunchdLister
+    Resolver  PIDResolver
     Inspector ProcInspector
     PlistDir  string
 }
 ```
 
-`LaunchdLister` and `ProcInspector` are narrow structural interfaces local to `safety` (matching CLAUDE.md convention #3). Production constructs them with `launchd.LaunchdLister{}` and `proc.Inspector{Runner: runner.ExecRunner{}}` from `cmd/llamactl/main.go`.
+`LaunchdLister`, `PIDResolver`, and `ProcInspector` are narrow structural interfaces local to `safety` (matching CLAUDE.md convention #3). Production constructs them with the existing v1.6.0 adapters (`launchd.LaunchdLister{}`, `&launchd.Service{Runner, UID}`, `&proc.Inspector{Runner}`) from `cmd/llamactl/main.go`.
 
 ### 3.4 `storage.go`
 
