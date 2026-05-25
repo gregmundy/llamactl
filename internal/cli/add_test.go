@@ -3,6 +3,7 @@ package cli
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -411,6 +412,53 @@ func TestAddHFPath_CollisionWithPreferredID(t *testing.T) {
 	}
 	if _, ok := store.M["qwen2.5-7b-instruct"]; !ok {
 		t.Errorf("expected metadata under 'qwen2.5-7b-instruct' (collision with preferred id)")
+	}
+}
+
+// TestAdd_StorageGate_Blocks verifies that CheckAdd refuses the download when
+// free disk space is insufficient, returning an ErrUserError with "shortfall"
+// in the message.
+func TestAdd_StorageGate_Blocks(t *testing.T) {
+	d, _, _, _, _ := makeDeps(t)
+	// The fake repo has a file with size len(body) = 26 bytes, but we want the
+	// gate to fire. Set free bytes to 0 so any nonzero FileSize triggers it.
+	d.DiskProbe = &fakeDiskProbe{free: 0}
+
+	_, _, err := runRoot(t, d, "add", "qwen2.5-7b-instruct")
+	if err == nil {
+		t.Fatal("expected storage gate error, got nil")
+	}
+	if !errors.Is(err, ErrUserError) {
+		t.Errorf("expected error to wrap ErrUserError; got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "shortfall") {
+		t.Errorf("expected 'shortfall' in error message; got: %v", err)
+	}
+}
+
+// TestAdd_StorageGate_ForceProceeds verifies that --force bypasses the storage
+// gate and the command does NOT return a "shortfall" error.
+func TestAdd_StorageGate_ForceProceeds(t *testing.T) {
+	d, _, _, _, _ := makeDeps(t)
+	d.DiskProbe = &fakeDiskProbe{free: 0}
+
+	_, _, err := runRoot(t, d, "add", "--force", "qwen2.5-7b-instruct")
+	// The gate should not block. A downstream error (e.g. missing body) is
+	// acceptable; only a "shortfall" gate error is not.
+	if err != nil && strings.Contains(err.Error(), "shortfall") {
+		t.Errorf("--force should bypass the storage gate; got: %v", err)
+	}
+}
+
+// TestAdd_StorageGate_PlentyOfDisk verifies that the gate passes silently when
+// free disk is well above the file size + headroom.
+func TestAdd_StorageGate_PlentyOfDisk(t *testing.T) {
+	d, _, _, _, _ := makeDeps(t)
+	d.DiskProbe = &fakeDiskProbe{free: 100 << 30} // 100 GiB
+
+	_, _, err := runRoot(t, d, "add", "qwen2.5-7b-instruct")
+	if err != nil {
+		t.Fatalf("expected no error with plenty of disk; got: %v", err)
 	}
 }
 

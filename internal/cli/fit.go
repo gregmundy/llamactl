@@ -283,7 +283,7 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 	if install {
 		for _, r := range rows {
 			if r.Verdict == "ok" {
-				return runAdd(ctx, d, r.Repo, r.Quant, ctxSize)
+				return runAdd(ctx, d, r.Repo, r.Quant, ctxSize, false)
 			}
 		}
 		return fmt.Errorf("%w: no fit candidate for %q; run `llamactl fit %s` to see all options", ErrUserError, query, query)

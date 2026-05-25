@@ -17,6 +17,7 @@ import (
 	"github.com/gregmundy/llamactl/internal/hardware"
 	"github.com/gregmundy/llamactl/internal/hf"
 	"github.com/gregmundy/llamactl/internal/models"
+	"github.com/gregmundy/llamactl/internal/safety"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -24,29 +25,33 @@ import (
 func newAddCmd(d *Deps) *cobra.Command {
 	var quantOverride string
 	var targetCtx int
+	var forceFlag bool
 	cmd := &cobra.Command{
 		Use:   "add <input>",
 		Short: "Download a preferred short-id or any HuggingFace GGUF repo",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runAdd(cmd.Context(), d, args[0], quantOverride, targetCtx)
+			return runAdd(cmd.Context(), d, args[0], quantOverride, targetCtx, forceFlag)
 		},
 	}
 	cmd.Flags().StringVar(&quantOverride, "quant", "", "override automatic quant selection")
 	cmd.Flags().IntVar(&targetCtx, "ctx", 8192, "target context size for quant calculation")
+	cmd.Flags().BoolVar(&forceFlag, "force", false, "bypass the storage gate (you've been warned)")
 	cmd.ValidArgsFunction = completePreferredOrModelPath()
 	return cmd
 }
 
-func runAdd(ctx context.Context, d *Deps, input, quantOverride string, targetCtx int) error {
+// runAdd dispatches to runAddHFPath or runAddPreferred based on whether
+// input contains a slash. force bypasses the storage gate when set.
+func runAdd(ctx context.Context, d *Deps, input, quantOverride string, targetCtx int, force bool) error {
 	if strings.Contains(input, "/") {
-		return runAddHFPath(ctx, d, input, quantOverride)
+		return runAddHFPath(ctx, d, input, quantOverride, force)
 	}
-	return runAddPreferred(ctx, d, input, quantOverride, targetCtx)
+	return runAddPreferred(ctx, d, input, quantOverride, targetCtx, force)
 }
 
 // runAddPreferred handles the existing short-id flow unchanged.
-func runAddPreferred(ctx context.Context, d *Deps, id, quantOverride string, targetCtx int) error {
+func runAddPreferred(ctx context.Context, d *Deps, id, quantOverride string, targetCtx int, force bool) error {
 	model, err := models.LookupOrSuggest(id)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUserError, err)
@@ -80,11 +85,11 @@ func runAddPreferred(ctx context.Context, d *Deps, id, quantOverride string, tar
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUserError, err)
 	}
-	return finishAdd(ctx, d, model.ID, model.HFRepo, quant, file, expectedSHA, totalSize, model.ParamsB, model.Arch)
+	return finishAdd(ctx, d, model.ID, model.HFRepo, quant, file, expectedSHA, totalSize, model.ParamsB, model.Arch, force)
 }
 
 // runAddHFPath handles `add Org/Repo-GGUF --quant Q`. Requires explicit --quant.
-func runAddHFPath(ctx context.Context, d *Deps, repoID, quantOverride string) error {
+func runAddHFPath(ctx context.Context, d *Deps, repoID, quantOverride string, force bool) error {
 	repo, err := d.HFClient.RepoInfo(ctx, repoID)
 	if err != nil {
 		return fmt.Errorf("fetch HF repo info: %w", err)
@@ -105,7 +110,7 @@ func runAddHFPath(ctx context.Context, d *Deps, repoID, quantOverride string) er
 		return fmt.Errorf("%w: %v", ErrUserError, err)
 	}
 	id := deriveIDFromRepo(repoID)
-	return finishAdd(ctx, d, id, repoID, quant, file, expectedSHA, totalSize, 0, models.Arch(""))
+	return finishAdd(ctx, d, id, repoID, quant, file, expectedSHA, totalSize, 0, models.Arch(""), force)
 }
 
 // deriveIDFromRepo turns "Qwen/Qwen3-8B-Instruct-GGUF" into "qwen3-8b-instruct".
@@ -121,10 +126,37 @@ func deriveIDFromRepo(repoID string) string {
 // SHA, download if needed, optionally parse GGUF header (for HF-path mode
 // where ParamsB/Arch are still zero), and persist metadata.
 func finishAdd(ctx context.Context, d *Deps, id, repoID string, quant models.Quant,
-	file, expectedSHA string, totalSize int64, paramsB float64, arch models.Arch) error {
+	file, expectedSHA string, totalSize int64, paramsB float64, arch models.Arch, force bool) error {
 
 	destDir := filepath.Join(d.SharedModelsDir, id)
 	destPath := filepath.Join(destDir, string(quant)+".gguf")
+
+	// MkdirAll destDir before the storage gate so statfs has a directory to
+	// measure even when the directory does not yet exist.
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return fmt.Errorf("create model dir: %w", err)
+	}
+
+	headroomGiB := 1
+	if d.Config != nil && d.Config.StorageHeadroomGiB > 0 {
+		headroomGiB = d.Config.StorageHeadroomGiB
+	}
+	if d.DiskProbe != nil {
+		decision := safety.CheckAdd(d.DiskProbe, safety.AddRequest{
+			Filename:      file,
+			DestDir:       destDir,
+			FileSize:      totalSize,
+			HeadroomBytes: int64(headroomGiB) << 30,
+			Force:         force,
+		})
+		if !decision.Allow {
+			return fmt.Errorf("%w: %s\n%s", ErrUserError, decision.Reason, decision.Suggestion)
+		}
+		if decision.Reason != "" {
+			// --force path: warn but proceed.
+			fmt.Fprintln(d.Stderr, decision.Reason)
+		}
+	}
 
 	req := download.Request{
 		RepoID:         repoID,
