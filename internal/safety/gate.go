@@ -58,16 +58,6 @@ func decide(force bool, reason, suggestion string) Decision {
 	return Decision{Allow: false, Reason: reason, Suggestion: suggestion}
 }
 
-// formatAddReason is a temporary stub. Task 7 replaces it with the
-// full multi-line diagnostic from spec §6.3. The "shortfall" wording
-// is preserved here so gate_test.go contract assertions still apply.
-func formatAddReason(filename, _ string, fileSize, free, headroom int64) string {
-	shortfall := fileSize + headroom - free
-	remaining := max(free-fileSize, int64(0))
-	return fmt.Sprintf("downloading %s would leave only %d bytes free (shortfall %d bytes, headroom %d bytes)",
-		filename, remaining, shortfall, headroom)
-}
-
 // ServeRequest is the input to CheckServe.
 type ServeRequest struct {
 	ModelID      string
@@ -102,7 +92,7 @@ func CheckServe(ctx context.Context, p RunningSetProbe, req ServeRequest) Decisi
 		return Decision{Allow: true}
 	}
 
-	reason := formatServeReason(req.ModelID, budget, used, est, runs)
+	reason := formatServeReason(req.ModelID, budget, used, est, req.Memsize, req.ReserveBytes, req.Ctx, req.FileSize, runs)
 	var suggestion string
 	if len(runs) == 0 {
 		suggestion = "try a smaller quant (`llamactl fit " + req.ModelID + "`), lower --ctx,\nor pass --force."
@@ -110,17 +100,4 @@ func CheckServe(ctx context.Context, p RunningSetProbe, req ServeRequest) Decisi
 		suggestion = "stop a running model with `llamactl stop <id>`, lower --ctx,\nor pass --force to override (you've been warned)."
 	}
 	return decide(req.Force, reason, suggestion)
-}
-
-// formatServeReason is a temporary stub. Task 7 replaces it with the
-// full multi-line diagnostic from spec §6.3. The "over by" wording and
-// named running entries are preserved here so gate_test.go assertions hold.
-func formatServeReason(modelID string, budget, used, est int64, runs []Run) string {
-	over := used + est - budget
-	var runList string
-	for _, r := range runs {
-		runList += " " + r.ID
-	}
-	return fmt.Sprintf("serving %s would exceed your memory budget — over by %d bytes (running set:%s)",
-		modelID, over, runList)
 }
