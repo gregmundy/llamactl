@@ -15,6 +15,7 @@ import (
 	"github.com/gregmundy/llamactl/internal/hardware"
 	"github.com/gregmundy/llamactl/internal/hf"
 	"github.com/gregmundy/llamactl/internal/models"
+	"github.com/gregmundy/llamactl/internal/safety"
 )
 
 func buildFitTestDeps(t *testing.T, hits []hf.SearchHit, repos map[string]hf.Repo, hw hardware.Info) *Deps {
@@ -523,6 +524,101 @@ func TestFitSpeculativeRatioOrder(t *testing.T) {
 	// Expected order: a (|8-7.5|=0.5) first, then c (|4-7.5|=3.5), then b (|12-7.5|=4.5).
 	if !(aIdx < cIdx && cIdx < bIdx) {
 		t.Errorf("rows out of order: a=%d, b=%d, c=%d (want a < c < b)\n%s", aIdx, bIdx, cIdx, s)
+	}
+}
+
+// --- Task 12: fit advisory warning tests ---
+
+// TestFit_WarnsWhenRunningSetOverflows verifies that when currently running
+// models consume enough RSS that the recommended model's load estimate would
+// exceed the memory budget, a warning is printed to stderr. The stdout
+// recommendation must still appear unchanged.
+func TestFit_WarnsWhenRunningSetOverflows(t *testing.T) {
+	hits := []hf.SearchHit{{ID: "user/bigmodel-GGUF"}}
+	// 4 GiB file; ctxSize defaults to 8192 → LoadEstimate = 4 GiB × 1.5 = 6 GiB.
+	modelSizeBytes := int64(4 << 30)
+	repos := map[string]hf.Repo{
+		"user/bigmodel-GGUF": {Siblings: []hf.File{
+			{RFilename: "model-Q4_K_M.gguf", LFS: &hf.LFSInfo{Size: modelSizeBytes, SHA256: "a"}},
+		}},
+	}
+	// 32 GiB RAM → safety budget = min(32-6, 32*0.85) = min(26, 27.2) = 26 GiB.
+	// Running RSS = 24 GiB; est = 6 GiB; total = 30 GiB → over by 4 GiB.
+	d := buildFitTestDeps(t, hits, repos, hardware.Info{RAMBytes: 32 << 30})
+	d.RunningSetProbe = &fakeRunningSetProbe{
+		runs: []safety.Run{{ID: "some-running-model", PID: 1, RSS: 24 << 30}},
+	}
+
+	var stdout, stderr bytes.Buffer
+	d.Stdout = &stdout
+	d.Stderr = &stderr
+
+	cmd := newFitCmd(d)
+	cmd.SetArgs([]string{"bigmodel"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// stdout must contain the recommendation.
+	if !strings.Contains(stdout.String(), "Q4_K_M") {
+		t.Fatalf("expected recommendation on stdout; got:\n%s", stdout.String())
+	}
+	// stderr must contain the fit warning.
+	if !strings.Contains(stderr.String(), "would NOT start") {
+		t.Fatalf("expected fit warning on stderr; got:\n%s", stderr.String())
+	}
+}
+
+// TestFit_QuietWhenNoRunning verifies that an empty running set produces no
+// warning on stderr (no models competing for memory → silent).
+func TestFit_QuietWhenNoRunning(t *testing.T) {
+	hits := []hf.SearchHit{{ID: "user/smallmodel-GGUF"}}
+	repos := map[string]hf.Repo{
+		"user/smallmodel-GGUF": {Siblings: []hf.File{
+			{RFilename: "model-Q4_K_M.gguf", LFS: &hf.LFSInfo{Size: int64(3 << 30), SHA256: "b"}},
+		}},
+	}
+	d := buildFitTestDeps(t, hits, repos, hardware.Info{RAMBytes: 32 << 30})
+	d.RunningSetProbe = &fakeRunningSetProbe{} // empty list, no error
+
+	var stderr bytes.Buffer
+	d.Stderr = &stderr
+
+	cmd := newFitCmd(d)
+	cmd.SetArgs([]string{"smallmodel"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if stderr.String() != "" {
+		t.Fatalf("expected no stderr output with empty running set; got:\n%s", stderr.String())
+	}
+}
+
+// TestFit_QuietWhenProbeErrors verifies that a RunningSetProbe error is
+// silently swallowed — fit remains advisory-only and never fails on gate
+// errors.
+func TestFit_QuietWhenProbeErrors(t *testing.T) {
+	hits := []hf.SearchHit{{ID: "user/smallmodel-GGUF"}}
+	repos := map[string]hf.Repo{
+		"user/smallmodel-GGUF": {Siblings: []hf.File{
+			{RFilename: "model-Q4_K_M.gguf", LFS: &hf.LFSInfo{Size: int64(3 << 30), SHA256: "c"}},
+		}},
+	}
+	d := buildFitTestDeps(t, hits, repos, hardware.Info{RAMBytes: 32 << 30})
+	d.RunningSetProbe = &fakeRunningSetProbe{err: errors.New("boom")}
+
+	var stderr bytes.Buffer
+	d.Stderr = &stderr
+
+	cmd := newFitCmd(d)
+	cmd.SetArgs([]string{"smallmodel"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if stderr.String() != "" {
+		t.Fatalf("expected no stderr output when probe errors; got:\n%s", stderr.String())
 	}
 }
 
