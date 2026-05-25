@@ -146,6 +146,7 @@ func TestIntegrationPhase2AddListRemove(t *testing.T) {
 	store := models.NewFileStore(filepath.Join(configDir, "models"))
 
 	d := &Deps{
+		DiskProbe:        &fakeDiskProbe{free: 100 << 30}, // 100 GiB — generous default
 		HardwareDetector: fakeHardwareDetector{Info: hardware.Info{RAMBytes: 16 * (1 << 30)}},
 		HardwareJSONPath: filepath.Join(configDir, "hardware.json"),
 		HFClient:         hfClient,
@@ -222,6 +223,7 @@ func TestIntegrationPhase25AddHFPath(t *testing.T) {
 	hfClient := hf.NewClient(ts.URL, hf.NewCache(cacheDir), nil)
 	store := models.NewFileStore(filepath.Join(configDir, "models"))
 	d := &Deps{
+		DiskProbe:        &fakeDiskProbe{free: 100 << 30}, // 100 GiB — generous default
 		HardwareDetector: fakeHardwareDetector{Info: hardware.Info{RAMBytes: 16 * (1 << 30)}},
 		HardwareJSONPath: filepath.Join(configDir, "hardware.json"),
 		HFClient:         hfClient,
@@ -318,6 +320,7 @@ func TestIntegrationPhase3DetachedRoundtrip(t *testing.T) {
 		PortAllocator:    proc.Allocator{},
 		ProcInspector:    &fakeProcInspector{RSSByPID: map[int]int64{4242: 1024 * 1024}, UptimeByPID: map[int]time.Duration{4242: time.Minute}},
 		TokRateReader:    &fakeTokRateReader{},
+		RunningSetProbe:  &fakeRunningSetProbe{}, // empty; gate passes trivially (model file absent → fileSize=0)
 		LaunchAgentsDir:  filepath.Join(tmp, "LaunchAgents"),
 		LogsDir:          filepath.Join(tmp, "Logs"),
 		Now:              fakeNow,
@@ -387,6 +390,7 @@ func TestIntegrationPhase4ForegroundGracefulShutdown(t *testing.T) {
 		PortAllocator:    proc.Allocator{},
 		ProcInspector:    &fakeProcInspector{},
 		TokRateReader:    &fakeTokRateReader{},
+		RunningSetProbe:  &fakeRunningSetProbe{}, // empty; gate passes trivially (model file absent → fileSize=0)
 		LaunchAgentsDir:  filepath.Join(tmp, "LaunchAgents"),
 		LogsDir:          logsDir,
 		Now:              fakeNow,

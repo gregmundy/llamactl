@@ -22,6 +22,7 @@ import (
 	"github.com/gregmundy/llamactl/internal/models"
 	"github.com/gregmundy/llamactl/internal/proc"
 	"github.com/gregmundy/llamactl/internal/runner"
+	"github.com/gregmundy/llamactl/internal/safety"
 	"github.com/gregmundy/llamactl/internal/server"
 )
 
@@ -113,13 +114,22 @@ func main() {
 	logsDir := filepath.Join(paths.Home, "Library", "Logs", "llamactl")
 
 	launchdSvc := &launchd.Service{Runner: run, UID: os.Getuid()}
+	procInspector := &proc.Inspector{Runner: run}
 	deps.LaunchdService = &cli.LaunchdServiceAdapter{Service: launchdSvc, AgentsDir: launchAgentsDir}
 	deps.PortAllocator = proc.Allocator{}
-	deps.ProcInspector = &proc.Inspector{Runner: run}
+	deps.ProcInspector = procInspector
 	deps.TokRateReader = &proc.TailRate{}
 	deps.Runner = run
 	deps.LaunchAgentsDir = launchAgentsDir
 	deps.LogsDir = logsDir
+
+	deps.RunningSetProbe = &safety.LaunchdProbe{
+		Lister:    safety.LaunchdAdapter{},
+		Resolver:  launchdSvc,
+		Inspector: procInspector,
+		PlistDir:  launchAgentsDir,
+	}
+	deps.DiskProbe = safety.StatfsProbe{}
 
 	deps.LlamactlVersion = llamactlVersion
 

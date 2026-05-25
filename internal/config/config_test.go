@@ -150,6 +150,58 @@ func TestSaveLoadTelemetryFields(t *testing.T) {
 	}
 }
 
+func TestConfig_NewKeysDefaults(t *testing.T) {
+	cfg := Config{}
+	if cfg.MemoryReserveGiB != 0 {
+		t.Errorf("MemoryReserveGiB = %d, want 0", cfg.MemoryReserveGiB)
+	}
+	if cfg.StorageHeadroomGiB != 0 {
+		t.Errorf("StorageHeadroomGiB = %d, want 0", cfg.StorageHeadroomGiB)
+	}
+}
+
+func TestConfig_NewKeysRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	orig := Config{
+		MemoryReserveGiB:   4,
+		StorageHeadroomGiB: 2,
+	}
+	if err := Save(path, orig); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.MemoryReserveGiB != 4 {
+		t.Errorf("MemoryReserveGiB = %d, want 4", loaded.MemoryReserveGiB)
+	}
+	if loaded.StorageHeadroomGiB != 2 {
+		t.Errorf("StorageHeadroomGiB = %d, want 2", loaded.StorageHeadroomGiB)
+	}
+}
+
+func TestLoad_ClampsSafetyKnobs(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	// Hand-edited config with out-of-range values.
+	if err := os.WriteFile(path, []byte(
+		"memory_reserve_gib: 999\nstorage_headroom_gib: -5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.MemoryReserveGiB != 64 {
+		t.Errorf("MemoryReserveGiB = %d, want 64 (clamped)", cfg.MemoryReserveGiB)
+	}
+	if cfg.StorageHeadroomGiB != 0 {
+		t.Errorf("StorageHeadroomGiB = %d, want 0 (clamped)", cfg.StorageHeadroomGiB)
+	}
+}
+
 func TestLoad_RejectsMalformedYAML(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

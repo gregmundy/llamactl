@@ -1,7 +1,7 @@
 # llamactl — User Manual
 
-**Version:** v1.6.1
-**Date:** 2026-05-13
+**Version:** v1.7.0
+**Date:** 2026-05-25
 **Audience:** Product manager sign-off + end users.
 
 This document describes every user-facing capability of `llamactl`: every command, every flag, every configuration key, every doctor check, and every storage location. It maps the implemented surface to the PRD v1.5 acceptance criteria so reviewers can confirm scope was met.
@@ -355,7 +355,7 @@ Memory comes from `ps -o rss=`. tok/s comes from parsing the last 256 KiB of the
 
 Inspect and update llamactl configuration. Three sub-commands.
 
-**Six allowed keys:**
+**Eight allowed keys:**
 
 | Key | Type | Purpose |
 |---|---|---|
@@ -365,6 +365,8 @@ Inspect and update llamactl configuration. Three sub-commands.
 | `hf_token` | secret | Hugging Face API token for private repos |
 | `log_level` | enum | `debug` / `info` / `warn` / `error` |
 | `api_key` | secret | OpenAI-API authentication token for endpoint protection |
+| `memory_reserve_gib` | int (0-64) | GiB to reserve for the OS in the memory gate budget formula (default 6) |
+| `storage_headroom_gib` | int (0-64) | GiB to leave free on disk after a GGUF download (default 1) |
 
 Config file: `~/.config/llamactl/config.yaml`. Written atomically (temp + rename) with mode `0600`.
 
@@ -386,17 +388,29 @@ Error: user error: default_port must be 1-65535
 
 Setting an empty value clears the key.
 
-**`llamactl config list`** — tabular view of all six keys. Secrets (`api_key`, `hf_token`) display as `********` if set, `(unset)` if zero.
+**`llamactl config list`** — tabular view of all eight keys. Secrets (`api_key`, `hf_token`) display as `********` if set, `(unset)` if zero.
 
 ```
 $ llamactl config list
-api_key              ********  (set; redacted)
-default_port         8080
-hf_token             (unset)
-llama_server_path    (unset)
-log_level            (unset)
-models_dir           (unset)
+api_key                  ********  (set; redacted)
+default_port             8080
+hf_token                 (unset)
+llama_server_path        (unset)
+log_level                (unset)
+memory_reserve_gib       (unset)
+models_dir               (unset)
+storage_headroom_gib     (unset)
 ```
+
+**`memory_reserve_gib`** — integer in [0, 64]; default 6.
+The number of GiB to reserve for the OS when computing the memory budget for the `serve` and `fit` gates. Lower this on headless boxes that don't run a desktop; raise it if you keep heavy background apps open. See §15 (Safety gates) for the full budget formula.
+Setting `0` reverts to the default (6 GiB). Out-of-range values (`<0` or `>64`) are clamped on load.
+Example: `llamactl config set memory_reserve_gib 4`
+
+**`storage_headroom_gib`** — integer in [0, 64]; default 1.
+The number of GiB to leave free on disk after a downloaded GGUF. The `add` storage gate refuses downloads that would consume more than `free - storage_headroom_gib`. See §15 (Safety gates).
+Setting `0` reverts to the default (1 GiB). Out-of-range values (`<0` or `>64`) are clamped on load.
+Example: `llamactl config set storage_headroom_gib 2`
 
 ### 4.13 `llamactl cache prune`
 
@@ -446,7 +460,7 @@ llamactl stop <TAB>                        # → currently-running run names
 llamactl remove <TAB>                      # → installed model ids
 llamactl serve qwen3-1.7b --recipe <TAB>   # → chat code long-context low-memory agent
 llamactl serve qwen3-1.7b --draft <TAB>    # → installed ids (excluding the main)
-llamactl config get <TAB>                  # → 6 config keys
+llamactl config get <TAB>                  # → 8 config keys
 llamactl add <TAB>                         # → preferred-id short names (skips once you type /)
 llamactl fit --speculative <TAB>           # → installed model ids
 ```
@@ -907,12 +921,70 @@ The PRD called out the following as **out of scope** for v1. Re-elevation in lat
 | v1.5.4 | 2026-05-13 | New `thinking` recipe: deterministic sampling (mirrors `agent`) but with `--reasoning on` and `--predict 4096` so Qwen3 / DeepSeek-R1 models think before answering. Response splits into `message.reasoning_content` + `message.content`. |
 | v1.6.0 | 2026-05-16 | New sidecar `llamactl-telemetryd` exposes a JSON `/v1/telemetry` endpoint (installed-model list + per-running model name/size/state/tok-s/uptime) over HTTP for consumption by external dashboards on other hosts. Managed via `llamactl telemetry enable/disable/status`. Bearer auth reuses `api_key`. Added `--metrics` to every recipe (graceful degrade for older serves). Doctor: 14 → 15 checks. |
 | v1.6.1 | 2026-05-16 | Hotfix: telemetryd now forwards `api_key` as Bearer when scraping backend `llama-server` instances. Previously, when llamactl was configured with `api_key`, `serve --detach` propagated `--api-key` to each backend, which then required Bearer for `/health`/`/slots`/`/metrics`; the telemetry daemon scraped without it → all running backends appeared as `state: "unreachable"`. |
+| v1.7.0 | 2026-05-25 | Pre-flight memory + storage gates on `serve` and `add`; `fit` advisory warning when running state would block the recommendation. New `--force` flag on `serve` and `add`. Config keys `memory_reserve_gib` and `storage_headroom_gib`. |
 
 ---
 
-## 15. Appendix
+## 15. Safety gates
 
-### 15.1 Exit codes
+llamactl ships pre-flight checks that refuse to start a model or download a file when doing so would exceed the system's safe budgets. These exist because macOS does not OOM-kill llama-server cleanly under memory pressure: it swap-thrashes the boot volume until either you regain control or the filesystem corrupts.
+
+### Memory gate
+
+Triggered on `llamactl serve`. Sums the resident memory of all running serves plus an estimate of the new model's footprint, and refuses if the total would exceed `min(memsize − memory_reserve_gib, memsize × 0.85)`.
+
+Override with `--force`. The diagnostic still prints to stderr so you can see what you're choosing to ignore.
+
+Example refusal (24 GiB Mac, two models already running, large model at ctx=32K):
+
+```
+llamactl: serving qwen3.6-35b-a3b would exceed your memory budget.
+
+  budget       18.0 GiB  (min of 24.0 − 6.0 GiB reserve, 24.0 × 0.85)
+  in use        7.2 GiB  (gemma-4-e4b-it: 5.0 GiB, qwen3-1.7b: 2.2 GiB)
+  this model   37.8 GiB  (21.0 GiB × 1.8 at ctx=32768)
+  ─────────
+  total        45.0 GiB  → over by 27.0 GiB
+
+stop a running model with `llamactl stop <id>`, lower --ctx,
+or pass --force to override (you've been warned).
+```
+
+### Storage gate
+
+Triggered on `llamactl add`. Refuses downloads whose size plus `storage_headroom_gib` exceeds free disk on the destination filesystem.
+
+Override with `--force`.
+
+```
+llamactl: downloading Qwen3.6-35B-A3B-UD-Q4_K_M.gguf would exceed available disk space.
+
+  download      21.0 GiB
+  free          18.3 GiB  (on /Users/greg/.local/share/llama-models)
+  headroom       1.0 GiB
+  ─────────
+  shortfall      3.7 GiB
+
+free up space or pass --force.
+```
+
+### `fit` advisory warning
+
+Triggered on `llamactl fit` when running models are present. Prints a stderr warning if the recommended quant would not start alongside the current running set. The recommendation itself on stdout is unchanged; `fit` never fails on the gate.
+
+```
+recommended: Q4_K_M   (5.5 GiB on disk, fits comfortably solo)
+
+warning: this would NOT start with your current running set
+  budget 18.0 GiB, in use 7.2 GiB, this model 8.3 GiB → over by 0.5 GiB
+  stop a running model or use a smaller quant
+```
+
+---
+
+## 16. Appendix
+
+### 16.1 Exit codes
 
 | Code | Meaning |
 |---|---|
@@ -921,7 +993,7 @@ The PRD called out the following as **out of scope** for v1. Re-elevation in lat
 | 2 | User error (bad input, validation failure, missing prerequisite) — produced via the `ErrUserError` sentinel |
 | Other | Foreground `serve` propagates `llama-server`'s exit code on its non-zero exit |
 
-### 15.2 Environment variables
+### 16.2 Environment variables
 
 | Variable | Purpose |
 |---|---|
@@ -931,14 +1003,14 @@ The PRD called out the following as **out of scope** for v1. Re-elevation in lat
 | `PATH` | Used to discover `llama-server` |
 | `HOME` | Used to derive every storage path |
 
-### 15.3 Port allocation rules
+### 16.3 Port allocation rules
 
 1. `--port N` (or `default_port` config; or 8080 if unset) is the preferred port.
 2. If preferred port is bound by any process, scan `[preferred, preferred+100)` for the first free port.
 3. Sibling `com.llamactl.*` plists' ports are added to the skip list before binding (prevents two simultaneous detached serves from racing onto the same port during model load).
 4. Re-serving the same run name excludes its own current port from the skip list (keeps the same port across re-serves; run name defaults to model id per v1.5.0).
 
-### 15.4 File paths reference
+### 16.4 File paths reference
 
 ```
 /opt/homebrew/bin/llamactl                       # Apple Silicon brew install
@@ -955,7 +1027,7 @@ The PRD called out the following as **out of scope** for v1. Re-elevation in lat
 ~/Library/Logs/llamactl/<run-name>.log                 # Per-service log (10 MiB rotation)
 ```
 
-### 15.5 Glossary
+### 16.5 Glossary
 
 - **GGUF** — the binary model file format used by `llama.cpp`. Each file contains a metadata header (kv-block) and tensor data.
 - **Quant** — quantization preset. Smaller quants mean smaller files but reduced model quality. The selector picks the highest-quality quant that fits the host's memory budget.
@@ -967,14 +1039,14 @@ The PRD called out the following as **out of scope** for v1. Re-elevation in lat
 
 ---
 
-## 16. Sign-off checklist
+## 17. Sign-off checklist
 
 For the product manager reviewing:
 
 - [ ] PRD v1.5 acceptance criteria 1–16 all marked ✅ in §12.
 - [ ] Non-goals respected per §13 (web UI cancelled; speculative decoding + auth re-elevated as documented).
 - [ ] Every command in §4 has at least one observed live invocation against my Apple Silicon host.
-- [ ] Configuration keys in §4.12 cover the originally-scoped set with `api_key` added per v1.3.0.
+- [ ] Configuration keys in §4.12 cover the originally-scoped set with `api_key` added per v1.3.0 and safety-gate keys added per v1.7.0.
 - [ ] Storage layout in §8 matches the PRD §Storage convention.
 - [ ] Recipe set in §5 matches the PRD §Recipe → flag mapping.
 - [ ] Preferred-ID table in §6 includes the originally-scoped families plus Qwen3 / Qwen2.5-Coder additions.

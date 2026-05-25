@@ -162,6 +162,9 @@ func runConfigSet(d *Deps, key, value string) error {
 		if key == "telemetry_port" && (n < 1 || n > 65535) {
 			return fmt.Errorf("%w: telemetry_port must be between 1 and 65535, got %d", ErrUserError, n)
 		}
+		if (key == "memory_reserve_gib" || key == "storage_headroom_gib") && (n < 0 || n > 64) {
+			return fmt.Errorf("%w: %s must be between 0 and 64, got %d", ErrUserError, key, n)
+		}
 		fv.SetInt(int64(n))
 
 	default:

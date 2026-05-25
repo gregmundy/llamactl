@@ -14,6 +14,7 @@ import (
 	"github.com/gregmundy/llamactl/internal/launchd"
 	"github.com/gregmundy/llamactl/internal/models"
 	"github.com/gregmundy/llamactl/internal/runner"
+	"github.com/gregmundy/llamactl/internal/safety"
 	"github.com/gregmundy/llamactl/internal/server"
 )
 
@@ -127,6 +128,9 @@ type Deps struct {
 	PortAllocator  PortAllocator
 	ProcInspector  ProcInspector
 	TokRateReader  TokRateReader
+
+	RunningSetProbe safety.RunningSetProbe
+	DiskProbe       safety.DiskProbe
 
 	// Runner is the shared subprocess seam (Phase 1's runner.CommandRunner).
 	// Doctor's Tailscale check shells out via this; future commands can too.

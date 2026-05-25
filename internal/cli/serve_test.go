@@ -45,6 +45,7 @@ func makeServeDeps(t *testing.T) (*Deps, *fakeLaunchdService, *fakePortAllocator
 		LogsDir:          filepath.Join(tmp, "Logs"),
 		Now:              fakeNow,
 		FS:               OSFileSystem{},
+		RunningSetProbe:  &fakeRunningSetProbe{}, // empty default; tests that exercise the gate override this
 	}
 	return d, ld, alloc
 }
@@ -765,5 +766,104 @@ func TestServeSameNameSecondTimeReplacesAtomically(t *testing.T) {
 	// Bootout must have been called exactly once between the two serves.
 	if got := len(ld.Booted) - beforeBooted; got != 1 {
 		t.Errorf("Booted growth = %d, want 1 (existing service should have been bootouted)", got)
+	}
+}
+
+// TestServe_MemoryGate_Blocks: tiny RAM + large model → gate refuses with ErrUserError.
+//
+// Budget: MemoryBudget(8 GiB, 6 GiB) = 2 GiB.
+// fileSize = 2 GiB sparse file → LoadEstimate(2 GiB, chat ctx=8192) = 3 GiB > 2 GiB → blocked.
+func TestServe_MemoryGate_Blocks(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	d.HardwareDetector = fakeHardwareDetector{Info: hardware.Info{RAMBytes: 8 * (1 << 30)}}
+
+	// Write a 2 GiB sparse file at the model path so os.Stat returns a real size.
+	store := d.ModelStore.(*fakeModelStore)
+	meta, _ := store.Get(context.Background(), "qwen2.5-7b-instruct")
+	if err := os.MkdirAll(filepath.Dir(meta.GGUFPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(meta.GGUFPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Sparse truncate: allocates metadata only, not physical blocks.
+	if err := f.Truncate(2 << 30); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+
+	_, _, gotErr := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach")
+	if gotErr == nil {
+		t.Fatal("expected memory gate to refuse, got nil error")
+	}
+	if !errors.Is(gotErr, ErrUserError) {
+		t.Errorf("expected ErrUserError; got %v", gotErr)
+	}
+	if !strings.Contains(gotErr.Error(), "would exceed your memory budget") {
+		t.Errorf("error should mention 'would exceed your memory budget'; got: %v", gotErr)
+	}
+}
+
+// TestServe_MemoryGate_ForceProceeds: same tight RAM/model setup with --force →
+// gate warning is printed to stderr but serve is not refused by the gate.
+// The call may fail downstream (no real plist bootstrap) but must not produce
+// a "would exceed" ErrUserError.
+func TestServe_MemoryGate_ForceProceeds(t *testing.T) {
+	d, ld, _ := makeServeDeps(t)
+	d.HardwareDetector = fakeHardwareDetector{Info: hardware.Info{RAMBytes: 8 * (1 << 30)}}
+
+	// Same 2 GiB sparse file so the gate would normally block.
+	store := d.ModelStore.(*fakeModelStore)
+	meta, _ := store.Get(context.Background(), "qwen2.5-7b-instruct")
+	if err := os.MkdirAll(filepath.Dir(meta.GGUFPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(meta.GGUFPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(2 << 30); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+
+	// Let the detached path succeed by pre-populating the fake launchd service.
+	ld.Services["com.llamactl.qwen2.5-7b-instruct"] = launchd.ServiceInfo{
+		Label: "com.llamactl.qwen2.5-7b-instruct",
+		PID:   12345,
+		State: "running",
+	}
+
+	_, stderr, gotErr := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--force")
+	// The gate must not have refused with "would exceed" — --force bypasses it.
+	if gotErr != nil && strings.Contains(gotErr.Error(), "would exceed your memory budget") {
+		t.Errorf("--force should bypass the gate; got: %v", gotErr)
+	}
+	// The force warning should appear on stderr (gate warned but allowed).
+	if !strings.Contains(stderr, "would exceed your memory budget") {
+		t.Errorf("expected gate warning on stderr with --force; got: %q", stderr)
+	}
+}
+
+// TestServe_MemoryGate_AllowsWhenFits: large RAM host + default 4.4 GB model → gate passes.
+//
+// Budget: MemoryBudget(256 GiB, 6 GiB) = min(250 GiB, 0.85×256 GiB) ≈ 217.6 GiB.
+// fileSize = 0 (model file absent in tmp) → LoadEstimate = 0 → trivially fits.
+func TestServe_MemoryGate_AllowsWhenFits(t *testing.T) {
+	d, ld, _ := makeServeDeps(t)
+	d.HardwareDetector = fakeHardwareDetector{Info: hardware.Info{RAMBytes: 256 * (1 << 30)}}
+
+	ld.Services["com.llamactl.qwen2.5-7b-instruct"] = launchd.ServiceInfo{
+		Label: "com.llamactl.qwen2.5-7b-instruct",
+		PID:   12345,
+		State: "running",
+	}
+
+	_, _, gotErr := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach")
+	if gotErr != nil {
+		t.Fatalf("expected gate to pass on large-RAM host; got: %v", gotErr)
 	}
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/gregmundy/llamactl/internal/hf"
 	"github.com/gregmundy/llamactl/internal/models"
+	"github.com/gregmundy/llamactl/internal/safety"
 	"github.com/spf13/cobra"
 )
 
@@ -63,6 +64,11 @@ type fitRow struct {
 	Note      string  `json:"note,omitempty"`
 	Downloads int     `json:"downloads,omitempty"`
 	Likes     int     `json:"likes,omitempty"`
+
+	// sizeBytes and arch are unexported so they are not emitted in JSON output.
+	// They are used by the post-recommendation fit warning probe.
+	sizeBytes int64
+	arch      models.Arch
 }
 
 func newFitCmd(d *Deps) *cobra.Command {
@@ -189,7 +195,7 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 					kvGB = 1.0
 				}
 				totalGB := sizeGB + kvGB
-				row := fitRow{Repo: hit.ID, Quant: q, SizeGB: sizeGB, Downloads: hit.Downloads, Likes: hit.Likes}
+				row := fitRow{Repo: hit.ID, Quant: q, SizeGB: sizeGB, Downloads: hit.Downloads, Likes: hit.Likes, sizeBytes: f.LFS.Size, arch: arch}
 				switch {
 				case usable-totalGB >= fitHeadroomGB:
 					row.Verdict = "ok"
@@ -283,16 +289,43 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 	if install {
 		for _, r := range rows {
 			if r.Verdict == "ok" {
-				return runAdd(ctx, d, r.Repo, r.Quant, ctxSize)
+				return runAdd(ctx, d, r.Repo, r.Quant, ctxSize, false)
 			}
 		}
 		return fmt.Errorf("%w: no fit candidate for %q; run `llamactl fit %s` to see all options", ErrUserError, query, query)
 	}
 
+	var printErr error
 	if asJSON {
-		return json.NewEncoder(d.Stdout).Encode(rows)
+		printErr = json.NewEncoder(d.Stdout).Encode(rows)
+	} else {
+		printErr = renderFitTable(d.Stdout, rows)
 	}
-	return renderFitTable(d.Stdout, rows)
+
+	// Advisory-only post-recommendation warning. If the recommended model
+	// (rows[0]) would not fit alongside currently running models, emit a
+	// warning to stderr. This never prevents fit from completing; probe
+	// errors and empty running sets are silently skipped.
+	if d.RunningSetProbe != nil && len(rows) > 0 {
+		runs, err := d.RunningSetProbe.List(ctx)
+		if err == nil && len(runs) > 0 {
+			var used int64
+			for _, r := range runs {
+				used += r.RSS
+			}
+			reserve := safety.DefaultReserveBytes
+			if d.Config != nil && d.Config.MemoryReserveGiB > 0 {
+				reserve = int64(d.Config.MemoryReserveGiB) << 30
+			}
+			budget := safety.MemoryBudget(int64(hw.RAMBytes), reserve)
+			est := safety.LoadEstimate(rows[0].sizeBytes, rows[0].arch, ctxSize)
+			if used+est > budget {
+				fmt.Fprint(d.Stderr, "\n"+safety.FormatFitWarning(budget, used, est, runs))
+			}
+		}
+	}
+
+	return printErr
 }
 
 func fitRank(r fitRow) float64 {

@@ -27,6 +27,18 @@ type Config struct {
 	TelemetryPort     int    `yaml:"telemetry_port"`
 	TelemetryHost     string `yaml:"telemetry_host"`
 	TelemetryInterval string `yaml:"telemetry_interval"`
+
+	// MemoryReserveGiB is the OS-headroom reserve subtracted from physical
+	// RAM when computing the memory budget for the serve and fit gates.
+	// Default applied at call site: 6 GiB. Zero means "use the default."
+	// Range [0, 64]; out-of-range values are clamped at config load.
+	MemoryReserveGiB int `yaml:"memory_reserve_gib,omitempty"`
+
+	// StorageHeadroomGiB is the GiB of disk space the add gate leaves free
+	// after a download. Default applied at call site: 1 GiB. Zero means
+	// "use the default." Range [0, 64]; out-of-range values are clamped
+	// at config load.
+	StorageHeadroomGiB int `yaml:"storage_headroom_gib,omitempty"`
 }
 
 // Load reads path and returns the parsed Config. A missing file is not an
@@ -42,6 +54,19 @@ func Load(path string) (Config, error) {
 	var cfg Config
 	if err := yaml.Unmarshal(b, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	// Clamp the safety-gate knobs to [0, 64] so a hand-edited config
+	// can't break the gate. The cobra "config set" path already validates,
+	// but direct edits to ~/.config/llamactl/config.yaml bypass it.
+	if cfg.MemoryReserveGiB < 0 {
+		cfg.MemoryReserveGiB = 0
+	} else if cfg.MemoryReserveGiB > 64 {
+		cfg.MemoryReserveGiB = 64
+	}
+	if cfg.StorageHeadroomGiB < 0 {
+		cfg.StorageHeadroomGiB = 0
+	} else if cfg.StorageHeadroomGiB > 64 {
+		cfg.StorageHeadroomGiB = 64
 	}
 	return cfg, nil
 }
