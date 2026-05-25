@@ -47,6 +47,15 @@ type LaunchdProbe struct {
 	PlistDir  string
 }
 
+// LaunchdAdapter is the production adapter for LaunchdLister.
+// Wraps the package-level launchd.ListRunningServices function.
+// Zero-value usable.
+type LaunchdAdapter struct{}
+
+func (LaunchdAdapter) ListRunningServices(dir string) ([]launchd.RunningService, error) {
+	return launchd.ListRunningServices(dir)
+}
+
 // List enumerates running llamactl serves and samples each RSS.
 // A lister-level error is returned to the caller. Per-entry errors
 // (PID resolution failure, zero PID for a stopped-but-loaded service,

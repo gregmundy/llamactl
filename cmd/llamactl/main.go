@@ -22,6 +22,7 @@ import (
 	"github.com/gregmundy/llamactl/internal/models"
 	"github.com/gregmundy/llamactl/internal/proc"
 	"github.com/gregmundy/llamactl/internal/runner"
+	"github.com/gregmundy/llamactl/internal/safety"
 	"github.com/gregmundy/llamactl/internal/server"
 )
 
@@ -120,6 +121,14 @@ func main() {
 	deps.Runner = run
 	deps.LaunchAgentsDir = launchAgentsDir
 	deps.LogsDir = logsDir
+
+	deps.RunningSetProbe = &safety.LaunchdProbe{
+		Lister:    safety.LaunchdAdapter{},
+		Resolver:  &launchd.Service{Runner: run, UID: os.Getuid()},
+		Inspector: &proc.Inspector{Runner: run},
+		PlistDir:  launchAgentsDir,
+	}
+	deps.DiskProbe = safety.StatfsProbe{}
 
 	deps.LlamactlVersion = llamactlVersion
 

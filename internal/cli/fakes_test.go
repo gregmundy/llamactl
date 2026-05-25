@@ -16,6 +16,7 @@ import (
 	"github.com/gregmundy/llamactl/internal/hf"
 	"github.com/gregmundy/llamactl/internal/launchd"
 	"github.com/gregmundy/llamactl/internal/models"
+	"github.com/gregmundy/llamactl/internal/safety"
 )
 
 // fakeHFClient is a controllable HFClient for tests.
@@ -255,3 +256,19 @@ type fakeTokRateReader struct {
 func (f *fakeTokRateReader) Rate(logPath string, _ time.Duration, _ time.Time) (float64, error) {
 	return f.RateByPath[logPath], nil
 }
+
+type fakeRunningSetProbe struct {
+	runs []safety.Run
+	err  error
+}
+
+func (f *fakeRunningSetProbe) List(ctx context.Context) ([]safety.Run, error) {
+	return f.runs, f.err
+}
+
+type fakeDiskProbe struct {
+	free int64
+	err  error
+}
+
+func (f *fakeDiskProbe) FreeBytes(dir string) (int64, error) { return f.free, f.err }
