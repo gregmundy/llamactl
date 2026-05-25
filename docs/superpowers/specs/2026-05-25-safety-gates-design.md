@@ -77,26 +77,32 @@ Pure. No interface needed. Constants `osReserveBytes = 6 << 30` and `safetyFract
 // LoadEstimate returns expected RSS for a llama-server instance loading
 // the given GGUF at the given context size.
 //
-//   weights  = fileSize  (mmap'd, counts against memory pressure)
-//   kv       = kvCacheBytes(arch, fileSize, ctx)
-//   total    = (weights + kv) × 1.2
+//   total = fileSize × ctxMultiplier(ctx)
 //
-// The 1.2× fudge covers attention scratch buffers, request activations,
-// Metal command-buffer overhead, and per-process runtime. Empirically
-// derived from telemetry RSS observations on M5 across gemma-4, qwen2.5,
-// qwen3 at 8K–32K contexts.
+// ctxMultiplier scales the on-disk file size by an empirically-derived
+// factor that absorbs weights (mmap'd, counts as pressure), KV cache,
+// attention scratch, request activations, Metal driver overhead, and
+// per-process runtime. Tiers:
+//
+//   ctx ≤ 8192    → 1.5×
+//   ctx ≤ 32768   → 1.8×
+//   ctx ≤ 131072  → 2.5×
+//   ctx >  131072 → 3.0×
+//
+// Tiers derived from telemetry RSS captured on Apple M5 across
+// gemma-4-e4b-it (≈1.78× at 8K), qwen2.5-3b (≈1.35× at 8K), and
+// qwen3-1.7b (≈2.2× at 8K). Tiers round UP from observed ratios to
+// keep the gate biased toward refusal in ambiguous cases. The 32K
+// tier extrapolates KV-cache growth (KV scales roughly linearly with
+// ctx, weights are constant). 128K+ is conservative for the long-
+// context recipe.
+//
+// arch is accepted for forward compatibility (so a future per-arch KV
+// refinement is non-breaking) but is currently unused.
 func LoadEstimate(fileSize int64, arch models.Arch, ctx int) int64
-
-// kvCacheBytes is internal. For known archs (ArchLlama3, ArchQwen25,
-// ArchQwen3, ArchGemma3, ArchGemma4) it reuses the per-layer formulas
-// already encoded in models/params_arch.go. For unknown archs it
-// returns fileSize × 0.15 as a conservative floor — matches the
-// observed KV-to-weights ratio for 30B-class models at 32K context,
-// which is roughly the worst case among models seen in practice.
-func kvCacheBytes(arch models.Arch, fileSize int64, ctx int) int64
 ```
 
-The `safety → models` dependency is fine: `models` is already a leaf with no upward deps, so no circular import risk.
+`arch` is plumbed through but unused in v1.7.0. Reasoning: when telemetry data shows per-arch deviations large enough to matter, we can add a small lookup table without changing the call sites. The `safety → models` dependency is one-way and safe (`models` is a leaf with no upward deps).
 
 ### 3.3 `running.go`
 
@@ -302,14 +308,16 @@ All numbers in GiB (binary), one decimal place. Matches existing `llamactl list`
 
 ### 6.1 Memory gate — running set + new model overshoots
 
+Example on a 24 GiB Mac, ctx=32K, qwen3.6-35B Q4_K_M (21 GiB file):
+
 ```
 llamactl: serving qwen3.6-35b-a3b would exceed your memory budget.
 
-  budget       18.4 GiB  (24.0 GiB physical − 5.6 GiB reserve)
+  budget       18.0 GiB  (min of 24.0 − 6.0 GiB reserve, 24.0 × 0.85)
   in use        7.2 GiB  (gemma-4-e4b-it: 5.0 GiB, qwen3-1.7b: 2.2 GiB)
-  this model   25.1 GiB  (weights 21.0 GiB + KV at 32K 2.1 GiB + 1.2× fudge)
+  this model   37.8 GiB  (21.0 GiB × 1.8 at ctx=32768)
   ─────────
-  total        32.3 GiB  → over by 13.9 GiB
+  total        45.0 GiB  → over by 27.0 GiB
 
 stop a running model with `llamactl stop <id>`, lower --ctx,
 or pass --force to override (you've been warned).
@@ -322,11 +330,11 @@ Identical layout; `in use` line reads `0 B`:
 ```
 llamactl: serving qwen3.6-35b-a3b would exceed your memory budget.
 
-  budget       18.4 GiB
+  budget       18.0 GiB
   in use        0 B
-  this model   25.1 GiB  (weights 21.0 GiB + KV at 32K 2.1 GiB + 1.2× fudge)
+  this model   37.8 GiB  (21.0 GiB × 1.8 at ctx=32768)
   ─────────
-  total        25.1 GiB  → over by 6.7 GiB
+  total        37.8 GiB  → over by 19.8 GiB
 
 try a smaller quant (`llamactl fit qwen3.6-35b-a3b`), lower --ctx,
 or pass --force.
@@ -352,9 +360,11 @@ free up space or pass --force.
 recommended: Q4_K_M   (5.5 GiB on disk, fits comfortably solo)
 
 warning: this would NOT start with your current running set
-  budget 18.4 GiB, in use 7.2 GiB, this model 5.5 GiB → over by 1.3 GiB
+  budget 18.0 GiB, in use 7.2 GiB, this model 8.3 GiB → over by 0.5 GiB
   stop a running model or use a smaller quant
 ```
+
+(`5.5 × 1.5 = 8.3` at ctx=8K.)
 
 Stdout contains only the existing recommendation line. Existing scripts that parse `fit` output keep working.
 
@@ -367,7 +377,7 @@ Stdout contains only the existing recommendation line. Existing scripts that par
 | `LaunchdProbe.List` returns error | `serve` gate fails closed: treat running set as unknown, refuse with `decision.Reason` "could not enumerate running serves: <err>". `--force` overrides. Rationale: better to ask than to ignore. |
 | `proc.RSS` returns error for one PID | Skip that entry; sum remaining. Log to stderr at debug level. Don't fail the whole gate. |
 | `StatfsProbe.FreeBytes` returns error | `add` gate fails closed: refuse with reason "could not check disk space: <err>". `--force` overrides. |
-| `LoadEstimate` for unknown arch | Use the `fileSize × 0.15` floor for KV; gate proceeds normally. No special error path. |
+| `LoadEstimate` for any arch | Single ctx-tier formula; arch is plumbed but unused in v1.7.0. No special error path. |
 | `fit` warning probe error | Silently swallow. `fit` never fails. |
 | User passes `--force` and gate would have allowed anyway | No-op; flag is harmless. |
 
@@ -400,9 +410,12 @@ Pure functions, table-driven.
 
 - `budget_test.go` — `TestMemoryBudget`: table covering 8/16/24/64/256 GiB inputs against expected budget values (verifies which side of the min wins).
 - `estimate_test.go`:
-  - `TestLoadEstimate_KnownArch` — qwen3 + gemma4 produce sensible numbers against `params_arch.go` formulas.
-  - `TestLoadEstimate_UnknownArch_Floor` — arch `"qwen3_5_moe"` (or any unknown) returns the `fileSize × 0.15` floor.
-  - `TestLoadEstimate_ScalesWithCtx` — 8K vs 32K vs 128K shows KV growth.
+  - `TestLoadEstimate_BaseTier` — ctx=8192 → 1.5×.
+  - `TestLoadEstimate_MidTier` — ctx=32768 → 1.8×.
+  - `TestLoadEstimate_LongCtxTier` — ctx=131072 → 2.5×.
+  - `TestLoadEstimate_ExtremeCtxTier` — ctx=200000 → 3.0×.
+  - `TestLoadEstimate_TierBoundaries` — table covering exact-boundary inputs (ctx=8192 → 1.5×, ctx=8193 → 1.8×).
+  - `TestLoadEstimate_ArchUnused` — both `ArchQwen3` and `Arch("qwen3_5_moe")` produce identical output for the same fileSize/ctx (documents that arch is a no-op in v1.7.0).
 
 ### 9.2 Gate tests — `internal/safety/gate_test.go`
 
