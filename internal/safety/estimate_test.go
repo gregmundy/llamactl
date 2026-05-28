@@ -19,10 +19,12 @@ func TestLoadEstimate_Tiers(t *testing.T) {
 		{"base tier ctx=8192 boundary", 8192, int64(float64(file) * 1.5)},
 		{"mid tier ctx=8193", 8193, int64(float64(file) * 1.8)},
 		{"mid tier ctx=32768 boundary", 32768, int64(float64(file) * 1.8)},
-		{"long tier ctx=32769", 32769, int64(float64(file) * 2.5)},
-		{"long tier ctx=131072 boundary", 131072, int64(float64(file) * 2.5)},
-		{"extreme tier ctx=131073", 131073, int64(float64(file) * 3.0)},
-		{"extreme tier ctx=1_000_000", 1_000_000, int64(float64(file) * 3.0)},
+		{"xl tier ctx=32769", 32769, int64(float64(file) * 2.0)},
+		{"xl tier ctx=65536 boundary", 65536, int64(float64(file) * 2.0)},
+		{"long tier ctx=65537", 65537, int64(float64(file) * 3.0)},
+		{"long tier ctx=131072 boundary", 131072, int64(float64(file) * 3.0)},
+		{"extreme tier ctx=131073", 131073, int64(float64(file) * 3.5)},
+		{"extreme tier ctx=1_000_000", 1_000_000, int64(float64(file) * 3.5)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
