@@ -1,6 +1,6 @@
 # llamactl — User Manual
 
-**Version:** v1.7.1
+**Version:** v1.8.0
 **Date:** 2026-05-25
 **Audience:** Product manager sign-off + end users.
 
@@ -291,7 +291,7 @@ The detached path writes `~/Library/LaunchAgents/com.llamactl.<run-name>.plist`,
 
 **Flags:**
 - `--port <int>` — TCP port (default 8080). If occupied, llamactl scans `[port, port+100)` for a free one.
-- `--recipe <name>` — `chat` / `code` / `long-context` / `low-memory` / `agent` / `thinking` (default `chat`). See §5.
+- `--recipe <name>` — `chat` / `code` / `long-context` / `xl-context` / `low-memory` / `agent` / `thinking` (default `chat`). See §5.
 - `--detach` — register as a launchd service and return.
 - `--draft <id>` — draft model id for speculative decoding (must be installed). See §9.
 - `--name <run-name>` — run name (default: model id). Lets you serve the same model multiple times in parallel at different recipes/ports. The plist, log file, and `stop`/`status` commands all key off this name.
@@ -458,7 +458,7 @@ Tab completion knows about installed models, running services, recipe names, and
 llamactl serve <TAB>                       # → installed model ids
 llamactl stop <TAB>                        # → currently-running run names
 llamactl remove <TAB>                      # → installed model ids
-llamactl serve qwen3-1.7b --recipe <TAB>   # → chat code long-context low-memory agent
+llamactl serve qwen3-1.7b --recipe <TAB>   # → chat code long-context xl-context low-memory agent thinking
 llamactl serve qwen3-1.7b --draft <TAB>    # → installed ids (excluding the main)
 llamactl config get <TAB>                  # → 8 config keys
 llamactl add <TAB>                         # → preferred-id short names (skips once you type /)
@@ -495,13 +495,14 @@ Run `llamactl completion --help` for shell-specific notes from cobra.
 
 ## 5. Recipes
 
-A recipe is a named tuning bundle that maps to `llama-server` flags. Six ship as of v1.5.4:
+A recipe is a named tuning bundle that maps to `llama-server` flags. Seven ship as of v1.8.0:
 
 | Recipe | Context | KV cache K/V | Mlock policy | Intended for |
 |---|---|---|---|---|
 | `chat` | 8 192 | f16 / f16 | auto | Interactive chat; default. Thinking-capable models auto-detect from template (llama-server default `--reasoning auto`). |
 | `code` | 16 384 | f16 / f16 | auto | Code assistance; doubled context |
 | `long-context` | 32 768 | q8_0 / q8_0 | auto | RAG, long-document QA; quantized KV for footprint |
+| `xl-context` | 65 536 | q8_0 / q8_0 | auto | Very long inputs on models actually trained for it (Qwen2.5, Llama-3.1, Gemma-4). Quality degrades past training length; throughput drops noticeably at 64K. |
 | `low-memory` | 4 096 | q4_0 / q4_0 | off | Constrained hosts (8 GB hosts); aggressive KV quantization |
 | `agent` | 8 192 | f16 / f16 | auto | Deterministic, non-interactive utility workloads (summarize / extract / classify / rewrite / agent offload). Forces `--reasoning off`. |
 | `thinking` | 8 192 | f16 / f16 | auto | Deep-reasoning workloads on Qwen3 / DeepSeek-R1. Deterministic sampling like `agent` but with `--reasoning on` and doubled predict budget. |
@@ -923,6 +924,7 @@ The PRD called out the following as **out of scope** for v1. Re-elevation in lat
 | v1.6.1 | 2026-05-16 | Hotfix: telemetryd now forwards `api_key` as Bearer when scraping backend `llama-server` instances. Previously, when llamactl was configured with `api_key`, `serve --detach` propagated `--api-key` to each backend, which then required Bearer for `/health`/`/slots`/`/metrics`; the telemetry daemon scraped without it → all running backends appeared as `state: "unreachable"`. |
 | v1.7.0 | 2026-05-25 | Pre-flight memory + storage gates on `serve` and `add`; `fit` advisory warning when running state would block the recommendation. New `--force` flag on `serve` and `add`. Config keys `memory_reserve_gib` and `storage_headroom_gib`. |
 | v1.7.1 | 2026-05-25 | Hotfix: `fit` and `add` now skip `mtp-` (Multi-Token-Prediction) auxiliary GGUFs that ship alongside real weights in some repos. Pre-fix, `add --quant Q8_0` against such a repo silently installed a tiny draft instead of the real model. |
+| v1.8.0 | 2026-05-27 | New `xl-context` recipe (ctx 65 536, q8_0/q8_0 KV) for very long inputs on models actually trained for it (Qwen2.5, Llama-3.1, Gemma-4). Memory gate tier-split: the old single 32K–128K band (2.5×) was over-refusing at the low end and could under-refuse at the high end; replaced with `≤65536 → 2.0×` and `≤131072 → 3.0×`. `IdentifyFromArgv` updated so clamped long-context (q8_0 below 32K) still resolves correctly now that xl-context shares the same cache combo. |
 
 ---
 
