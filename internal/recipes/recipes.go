@@ -63,6 +63,7 @@ var Recipes = map[string]Recipe{
 	"chat":         {Name: "chat", CtxSize: 8192, CacheTypeK: "f16", CacheTypeV: "f16", MlockMode: MlockAuto},
 	"code":         {Name: "code", CtxSize: 16384, CacheTypeK: "f16", CacheTypeV: "f16", MlockMode: MlockAuto},
 	"long-context": {Name: "long-context", CtxSize: 32768, CacheTypeK: "q8_0", CacheTypeV: "q8_0", MlockMode: MlockAuto},
+	"xl-context":   {Name: "xl-context", CtxSize: 65536, CacheTypeK: "q8_0", CacheTypeV: "q8_0", MlockMode: MlockAuto},
 	"low-memory":   {Name: "low-memory", CtxSize: 4096, CacheTypeK: "q4_0", CacheTypeV: "q4_0", MlockMode: MlockOff},
 
 	// agent: deterministic, non-interactive utility workloads (summarize,

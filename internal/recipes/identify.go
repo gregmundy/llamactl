@@ -1,22 +1,26 @@
 package recipes
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+)
 
 // IdentifyFromArgv returns the recipe Name whose recipe-defining flags
 // match args, or "" when no recipe can be unambiguously identified.
 //
 // Two-pass match strategy:
 //  1. Exact match on CtxSize + CacheTypeK + CacheTypeV + Reasoning.
-//     Handles all 6 stock recipes when ctx isn't clamped.
-//  2. Fallback on CacheTypeK + CacheTypeV + Reasoning when the cache
-//     combo uniquely identifies a recipe. Handles the
-//     "long-context clamped to a small MaxCtx" case (q8_0/q8_0 is
-//     unique). When the fallback would be ambiguous (e.g. chat vs
-//     code both serve f16/f16 with no reasoning), returns "".
+//     Handles all stock recipes when ctx isn't clamped.
+//  2. Fallback on CacheTypeK + CacheTypeV + Reasoning when ctx was
+//     clamped down by MaxCtx. When several recipes share the same
+//     cache combo (long-context and xl-context both use q8_0/q8_0),
+//     pick the one whose CtxSize is the smallest value still >=
+//     observed — that's the most likely intent, since clamping only
+//     reduces ctx and never raises it. Ties below the smallest CtxSize
+//     return "" (genuinely ambiguous).
 //
 // Used by the telemetry sidecar to populate the `recipe` field per
-// running service. Best-effort by design — customized recipes and
-// ambiguous clamps return "".
+// running service. Best-effort by design — customized recipes return "".
 func IdentifyFromArgv(args []string) string {
 	var ctxSize, ctk, ctv, reasoning string
 	for i := 0; i < len(args)-1; i++ {
@@ -38,15 +42,19 @@ func IdentifyFromArgv(args []string) string {
 			return name
 		}
 	}
-	// Pass 2: unique cache+reasoning fallback.
-	var matches []string
+	// Pass 2: smallest-CtxSize-not-below-observed fallback.
+	observed, _ := strconv.Atoi(ctxSize)
+	bestName, bestCtx := "", 0
 	for name, r := range Recipes {
-		if r.CacheTypeK == ctk && r.CacheTypeV == ctv && r.Reasoning == reasoning {
-			matches = append(matches, name)
+		if r.CacheTypeK != ctk || r.CacheTypeV != ctv || r.Reasoning != reasoning {
+			continue
+		}
+		if r.CtxSize < observed {
+			continue
+		}
+		if bestName == "" || r.CtxSize < bestCtx {
+			bestName, bestCtx = name, r.CtxSize
 		}
 	}
-	if len(matches) == 1 {
-		return matches[0]
-	}
-	return ""
+	return bestName
 }

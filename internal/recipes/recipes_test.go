@@ -10,7 +10,7 @@ import (
 )
 
 func TestRecipesMapWellFormed(t *testing.T) {
-	want := []string{"chat", "code", "long-context", "low-memory", "agent", "thinking"}
+	want := []string{"chat", "code", "long-context", "xl-context", "low-memory", "agent", "thinking"}
 	for _, name := range want {
 		r, ok := Recipes[name]
 		if !ok {
@@ -72,6 +72,22 @@ func TestFlagsFor_BaseArgvForChat(t *testing.T) {
 	}
 	if v, _ := argvFlag(args, "--n-gpu-layers"); v != "999" {
 		t.Errorf("--n-gpu-layers = %q, want 999", v)
+	}
+}
+
+// TestFlagsFor_XLContextRecipe verifies xl-context emits ctx=65536 with
+// q8_0 KV cache. Quality at 64K varies by model — see docs/MANUAL.md.
+func TestFlagsFor_XLContextRecipe(t *testing.T) {
+	args := FlagsFor(Recipes["xl-context"], mkModel(131072), models.Q4_K_M, "/x",
+		mkHW(64), mkVer(4500), server.Capabilities{FlashAttnTristate: true}, 4.4, 8080, 10)
+	if v, _ := argvFlag(args, "--ctx-size"); v != "65536" {
+		t.Errorf("--ctx-size = %q, want 65536", v)
+	}
+	if v, _ := argvFlag(args, "--cache-type-k"); v != "q8_0" {
+		t.Errorf("--cache-type-k = %q, want q8_0", v)
+	}
+	if v, _ := argvFlag(args, "--cache-type-v"); v != "q8_0" {
+		t.Errorf("--cache-type-v = %q, want q8_0", v)
 	}
 }
 
