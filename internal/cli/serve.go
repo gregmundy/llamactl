@@ -190,6 +190,23 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUserError, err)
 	}
+	// A detached service must run a fixed binary, not a llamavm shim
+	// that re-picks its version on every launchd restart.
+	if detach {
+		home, err := userHome(d)
+		if err != nil {
+			return fmt.Errorf("home dir: %w", err)
+		}
+		pin, isShim, err := server.PinLlamavmShim(resolution.Path, home)
+		if err != nil {
+			return fmt.Errorf("%w: %v; run `llamavm use <installed tag>` or `llamavm install latest`, then serve again",
+				ErrUserError, err)
+		}
+		if isShim {
+			resolution.Path = pin.Binary
+			fmt.Fprintf(d.Stdout, "llama-server pinned to llamavm %s; `llamavm use` won't change this service until you serve it again\n", pin.Tag)
+		}
+	}
 	ver, err := d.ServerProber.Probe(ctx, resolution.Path)
 	if err != nil {
 		return fmt.Errorf("probe llama-server: %w", err)
@@ -391,6 +408,14 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	return runServeForeground(ctx, d, name, resolution.Path, argv, endpoint, recipe.Name)
 }
 
+// userHome returns the user's home directory through the Deps seam.
+func userHome(d *Deps) (string, error) {
+	if d.UserHomeDir != nil {
+		return d.UserHomeDir()
+	}
+	return os.UserHomeDir()
+}
+
 // lookupMaxCtx returns Model.MaxCtx if the model is in PreferredIDs,
 // else falls back to 0 (which recipes.FlagsFor treats as "no cap").
 // We don't put MaxCtx into Metadata, so this lookup is best-effort.
@@ -443,11 +468,7 @@ func runServeDetached(ctx context.Context, d *Deps, name, llamaServer string, ar
 	}
 	plistPath := filepath.Join(d.LaunchAgentsDir, label+".plist")
 
-	userHomeDir := os.UserHomeDir
-	if d.UserHomeDir != nil {
-		userHomeDir = d.UserHomeDir
-	}
-	home, err := userHomeDir()
+	home, err := userHome(d)
 	if err != nil {
 		return fmt.Errorf("home dir: %w", err)
 	}

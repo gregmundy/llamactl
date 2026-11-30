@@ -1226,3 +1226,90 @@ func TestServeRequiresExactlyOneModelBeforeDash(t *testing.T) {
 		t.Errorf("serve with two positionals and no -- should fail")
 	}
 }
+
+// --- llamavm shim pinning ---
+
+// useLlamavmShim points the serve deps at a llamavm shim inside a fake
+// home whose active version is `active`, with `installed` tags present.
+func useLlamavmShim(t *testing.T, d *Deps, active string, installed ...string) (home string) {
+	t.Helper()
+	home = t.TempDir()
+	root := filepath.Join(home, ".llamavm")
+	write := func(path, body string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shim := filepath.Join(root, "shims", "llama-server")
+	write(shim, "shim")
+	for _, tag := range installed {
+		write(filepath.Join(root, "versions", tag, "bin", "llama-server"), "real")
+	}
+	write(filepath.Join(root, "current"), active+"\n")
+	d.ServerResolver = fakeResolverPhase3{Path: shim}
+	d.UserHomeDir = func() (string, error) { return home, nil }
+	return home
+}
+
+func plistProgram(t *testing.T, d *Deps, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(d.LaunchAgentsDir, "com.llamactl."+name+".plist"))
+	if err != nil {
+		t.Fatalf("read plist: %v", err)
+	}
+	body := string(data)
+	start := strings.Index(body, "<array>")
+	body = body[start:]
+	open := strings.Index(body, "<string>")
+	end := strings.Index(body, "</string>")
+	return body[open+len("<string>") : end]
+}
+
+// A detached service must not run through the llamavm shim: the shim
+// re-reads ~/.llamavm/current on every launchd restart, so `llamavm use`
+// would silently change a running service's llama.cpp version.
+func TestServeDetachedPinsLlamavmShimToConcreteBinary(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	home := useLlamavmShim(t, d, "v1.0.0", "v1.0.0")
+
+	stdout, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach")
+	if err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	want := filepath.Join(home, ".llamavm", "versions", "v1.0.0", "bin", "llama-server")
+	if got := plistProgram(t, d, "qwen2.5-7b-instruct"); got != want {
+		t.Errorf("plist program = %q, want the concrete binary %q", got, want)
+	}
+	if !strings.Contains(stdout, "v1.0.0") {
+		t.Errorf("serve should say which llamavm version it pinned, got:\n%s", stdout)
+	}
+}
+
+func TestServeDetachedRefusesDanglingLlamavmVersion(t *testing.T) {
+	d, ld, _ := makeServeDeps(t)
+	useLlamavmShim(t, d, "b9222", "v1.0.0")
+
+	_, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach")
+	if !errors.Is(err, ErrUserError) {
+		t.Fatalf("err = %v, want ErrUserError", err)
+	}
+	if !strings.Contains(err.Error(), "b9222") || !strings.Contains(err.Error(), "llamavm") {
+		t.Errorf("error should name the missing version and llamavm: %v", err)
+	}
+	if len(ld.Loaded) != 0 {
+		t.Errorf("no service may be loaded when the llama-server binary is missing")
+	}
+}
+
+func TestServeDetachedLeavesNonShimPathAlone(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach"); err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if got := plistProgram(t, d, "qwen2.5-7b-instruct"); got != "/opt/homebrew/bin/llama-server" {
+		t.Errorf("plist program = %q, want the resolved path unchanged", got)
+	}
+}
