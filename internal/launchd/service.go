@@ -27,9 +27,13 @@ type Service struct {
 type ServiceInfo struct {
 	Label     string
 	PlistPath string
-	PID       int
-	State     string
-	LastExit  int
+	// Loaded reports whether launchd has the label registered. A
+	// KeepAlive job whose program keeps exiting is Loaded with PID 0
+	// between restarts; `launchctl bootstrap` on a Loaded label fails.
+	Loaded   bool
+	PID      int
+	State    string
+	LastExit int
 }
 
 func (s *Service) domain() string {
@@ -58,18 +62,24 @@ func (s *Service) Print(ctx context.Context, label string) (ServiceInfo, error) 
 		// That's a normal "stopped" state, not a failure.
 		return ServiceInfo{Label: label}, nil
 	}
-	return parsePrintOutput(label, buf.String()), nil
+	info := parsePrintOutput(label, buf.String())
+	info.Loaded = true
+	return info, nil
 }
 
 // parsePrintOutput extracts {state, pid, last exit code} from `launchctl
 // print`'s human-readable output. Missing keys leave their fields zero.
+// The job's own state line comes first; nested endpoint blocks repeat
+// "state = active", so only the first occurrence is taken.
 func parsePrintOutput(label, output string) ServiceInfo {
 	info := ServiceInfo{Label: label}
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
 		case strings.HasPrefix(line, "state = "):
-			info.State = strings.TrimPrefix(line, "state = ")
+			if info.State == "" {
+				info.State = strings.TrimPrefix(line, "state = ")
+			}
 		case strings.HasPrefix(line, "pid = "):
 			if n, err := strconv.Atoi(strings.TrimPrefix(line, "pid = ")); err == nil {
 				info.PID = n

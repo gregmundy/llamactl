@@ -111,3 +111,62 @@ func TestServicePrintPartialOutput(t *testing.T) {
 
 // reference imports so the file compiles
 var _ = bytes.NewBuffer
+
+// Captured from macOS 27 for a KeepAlive job whose program exits non-zero:
+// launchd keeps the label registered between restarts, there is no pid
+// line, and nested blocks carry their own "state = active" lines.
+const crashLoopPrintOutput = `gui/501/com.llamactl.qwen = {
+	active count = 0
+	path = /Users/x/Library/LaunchAgents/com.llamactl.qwen.plist
+	type = LaunchAgent
+	state = spawn scheduled
+
+	program = /bin/sh
+	runs = 4
+	last exit code = 3
+
+	endpoints = {
+		"com.example.a" = {
+			state = active
+		}
+	}
+}
+`
+
+func TestServicePrintCrashLoopIsLoadedWithoutPID(t *testing.T) {
+	r := &testutil.FakeRunner{
+		Outputs: map[string]string{
+			"launchctl print gui/501/com.llamactl.qwen": crashLoopPrintOutput,
+		},
+	}
+	s := &Service{Runner: r, UID: 501}
+	info, err := s.Print(context.Background(), "com.llamactl.qwen")
+	if err != nil {
+		t.Fatalf("Print: %v", err)
+	}
+	if !info.Loaded {
+		t.Errorf("Loaded = false, want true: launchctl print succeeded, so the label is registered")
+	}
+	if info.PID != 0 {
+		t.Errorf("PID = %d, want 0", info.PID)
+	}
+	if info.State != "spawn scheduled" {
+		t.Errorf("State = %q, want the job's own state %q, not a nested block's", info.State, "spawn scheduled")
+	}
+	if info.LastExit != 3 {
+		t.Errorf("LastExit = %d, want 3", info.LastExit)
+	}
+}
+
+func TestServicePrintUnloadedIsNotLoaded(t *testing.T) {
+	r := &testutil.FakeRunner{
+		Errs: map[string]error{
+			"launchctl print gui/501/com.llamactl.nope": errors.New("exit status 113"),
+		},
+	}
+	s := &Service{Runner: r, UID: 501}
+	info, _ := s.Print(context.Background(), "com.llamactl.nope")
+	if info.Loaded {
+		t.Errorf("Loaded = true for a label launchctl doesn't know")
+	}
+}

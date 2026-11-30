@@ -867,3 +867,40 @@ func TestServe_MemoryGate_AllowsWhenFits(t *testing.T) {
 		t.Fatalf("expected gate to pass on large-RAM host; got: %v", gotErr)
 	}
 }
+
+// A KeepAlive service whose llama-server keeps exiting is registered with
+// launchd but has no PID between restarts. `launchctl bootstrap` on a
+// registered label fails with exit 5, so re-serving must bootout first
+// even though nothing is running. Pre-fix, bootout only happened when
+// PID != 0 and the re-serve died with "launchctl bootstrap: exit 5".
+func TestServeDetachedBootsOutLoadedButNotRunningService(t *testing.T) {
+	d, ld, _ := makeServeDeps(t)
+	label := "com.llamactl.qwen2.5-7b-instruct"
+	ld.Services[label] = launchd.ServiceInfo{
+		Label: label, Loaded: true, PID: 0, State: "spawn scheduled", LastExit: 1,
+	}
+
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach"); err != nil {
+		t.Fatalf("re-serve over a crash-looping service: %v", err)
+	}
+	if len(ld.Booted) != 1 || ld.Booted[0] != label {
+		t.Errorf("Booted = %v, want [%s]", ld.Booted, label)
+	}
+}
+
+func TestStatusReportsCrashLoopingService(t *testing.T) {
+	d, ld, _ := makeServeDeps(t)
+	label := "com.llamactl.qwen2.5-7b-instruct"
+	plist := filepath.Join(d.LaunchAgentsDir, label+".plist")
+	ld.ListResult = []launchd.ServiceInfo{{Label: label, PlistPath: plist}}
+	ld.Services[label] = launchd.ServiceInfo{
+		Label: label, Loaded: true, PID: 0, State: "spawn scheduled", LastExit: 1,
+	}
+	stdout, _, err := runRoot(t, d, "status")
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if !strings.Contains(stdout, "restarting") {
+		t.Errorf("status should say the service is restarting (launchd keeps relaunching it), got:\n%s", stdout)
+	}
+}

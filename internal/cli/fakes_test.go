@@ -174,6 +174,11 @@ type fakeLaunchdService struct {
 
 func (f *fakeLaunchdService) Load(_ context.Context, plistPath string) error {
 	f.Loaded = append(f.Loaded, plistPath)
+	// Mirror launchctl: bootstrapping a label that is still registered
+	// fails with exit 5, whether or not its process is running.
+	if _, registered := f.Services[strings.TrimSuffix(filepath.Base(plistPath), ".plist")]; registered && f.LoadErr == nil {
+		return errors.New("exit status 5")
+	}
 	if f.LoadErr == nil && !f.NoAutoLoadPID {
 		// Mirror launchctl: a successful bootstrap means Print will start
 		// reporting the service as running. Derive label from plist
@@ -207,6 +212,8 @@ func (f *fakeLaunchdService) Print(_ context.Context, label string) (launchd.Ser
 	if !ok {
 		return launchd.ServiceInfo{Label: label}, nil
 	}
+	// Mirror launchctl: print succeeding means the label is registered.
+	info.Loaded = true
 	return info, nil
 }
 func (f *fakeLaunchdService) List(_ context.Context) ([]launchd.ServiceInfo, error) {

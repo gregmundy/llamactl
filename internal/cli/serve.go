@@ -366,7 +366,11 @@ func runServeDetached(ctx context.Context, d *Deps, name, llamaServer string, ar
 	// returns asynchronously — bootstrap-immediately-after exit-5s
 	// because the label is still registered. Pre-v1.5.0 this bug
 	// surfaced as "second `serve` for the same name fails."
-	if existing, _ := d.LaunchdService.Print(ctx, label); existing.PID != 0 {
+	//
+	// "Loaded" rather than "has a PID": a KeepAlive service whose
+	// llama-server keeps exiting is registered with no PID between
+	// restarts, and bootstrap fails on it just the same.
+	if existing, _ := d.LaunchdService.Print(ctx, label); existing.Loaded || existing.PID != 0 {
 		_ = d.LaunchdService.Bootout(ctx, label)
 		if err := waitForLabelGone(ctx, d, label); err != nil {
 			return fmt.Errorf("bootout existing %s: %w", label, err)
@@ -408,8 +412,8 @@ func runServeDetached(ctx context.Context, d *Deps, name, llamaServer string, ar
 	}
 }
 
-// waitForLabelGone polls launchctl print until PID==0 (label torn down)
-// or bootoutSettleDeadline elapses. launchctl bootout returns before
+// waitForLabelGone polls launchctl print until the label is no longer
+// registered or bootoutSettleDeadline elapses. launchctl bootout returns before
 // launchd actually unloads the job; without this wait, an immediate
 // bootstrap of the same label exit-5s on macOS.
 //
@@ -430,11 +434,11 @@ func waitForLabelGone(ctx context.Context, d *Deps, label string) error {
 	deadline := now().Add(bootoutSettleDeadline)
 	for {
 		info, _ := d.LaunchdService.Print(ctx, label)
-		if info.PID == 0 {
+		if !info.Loaded && info.PID == 0 {
 			return nil
 		}
 		if now().After(deadline) {
-			return fmt.Errorf("launchctl still reports pid=%d after %s",
+			return fmt.Errorf("launchctl still has the label registered (pid=%d) after %s",
 				info.PID, bootoutSettleDeadline)
 		}
 		select {
