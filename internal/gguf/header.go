@@ -29,6 +29,10 @@ type Header struct {
 	ParamsCount   uint64 // general.parameter_count
 	ContextLength uint64 // <Architecture>.context_length; 0 if absent
 	BlockCount    int    // <arch>.block_count; 0 if absent
+
+	// KV is the attention geometry that sizes the KV cache; its Layers
+	// are empty when the header doesn't carry enough to work it out.
+	KV KVLayout
 }
 
 // GGUF value type codes (subset). Source: GGUF v3 spec.
@@ -194,6 +198,40 @@ func parseHeader(r io.Reader) (Header, error) {
 			break
 		}
 	}
+
+	scalar := func(key string) (int, bool) {
+		for _, kv := range entries {
+			if kv.key != key {
+				continue
+			}
+			switch v := kv.value.(type) {
+			case uint32:
+				return int(v), true
+			case uint64:
+				return int(v), true
+			case int32:
+				return int(v), v >= 0
+			case int64:
+				return int(v), v >= 0
+			case uint16:
+				return int(v), true
+			case uint8:
+				return int(v), true
+			}
+			return 0, false
+		}
+		return 0, false
+	}
+	array := func(key string) ([]int64, bool) {
+		for _, kv := range entries {
+			if kv.key == key {
+				a, ok := kv.value.([]int64)
+				return a, ok
+			}
+		}
+		return nil, false
+	}
+	h.KV = kvLayoutFrom(h.Architecture, h.BlockCount, scalar, array)
 
 	return h, nil
 }
@@ -382,13 +420,68 @@ func readValue(r io.Reader, kind uint32) (any, error) {
 		if err := binary.Read(r, binary.LittleEndian, &arrayLen); err != nil {
 			return nil, fmt.Errorf("array length: %w", err)
 		}
+		// Short integer/bool arrays are per-layer attention settings
+		// (head_count_kv, sliding_window_pattern) and are kept as []int64.
+		// Everything else — tokenizer vocabularies, merges, scores — is
+		// read past and dropped.
+		keep := arrayLen <= maxKeptArrayLen && isIntegerType(elemType)
+		var kept []int64
+		if keep {
+			kept = make([]int64, 0, arrayLen)
+		}
 		for i := uint64(0); i < arrayLen; i++ {
-			if _, err := readValue(r, elemType); err != nil {
+			v, err := readValue(r, elemType)
+			if err != nil {
 				return nil, fmt.Errorf("array[%d]: %w", i, err)
 			}
+			if keep {
+				kept = append(kept, toInt64(v))
+			}
+		}
+		if keep {
+			return kept, nil
 		}
 		return nil, nil
 	default:
 		return nil, fmt.Errorf("%w: %d", ErrUnsupportedGGUFType, kind)
 	}
+}
+
+// maxKeptArrayLen bounds the per-layer arrays readValue keeps. No model
+// has anywhere near this many layers; tokenizer arrays are far longer.
+const maxKeptArrayLen = 1024
+
+func isIntegerType(kind uint32) bool {
+	switch kind {
+	case typeU8, typeI8, typeU16, typeI16, typeU32, typeI32, typeU64, typeI64, typeBool:
+		return true
+	}
+	return false
+}
+
+// toInt64 widens an integer or bool GGUF value; anything else is 0.
+func toInt64(v any) int64 {
+	switch x := v.(type) {
+	case uint8:
+		return int64(x)
+	case int8:
+		return int64(x)
+	case uint16:
+		return int64(x)
+	case int16:
+		return int64(x)
+	case uint32:
+		return int64(x)
+	case int32:
+		return int64(x)
+	case uint64:
+		return int64(x)
+	case int64:
+		return x
+	case bool:
+		if x {
+			return 1
+		}
+	}
+	return 0
 }

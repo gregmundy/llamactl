@@ -41,4 +41,22 @@ func main() {
 	}
 
 	fmt.Printf("ContextLength:   %d\n", h.ContextLength)
+
+	// KV-cache geometry, as the serve memory gate sees it.
+	if len(h0.KV.Layers) == 0 {
+		fmt.Println("KV layout:       unknown (header lacks attention geometry)")
+		return
+	}
+	sliding := 0
+	for _, l := range h0.KV.Layers {
+		if l.Sliding {
+			sliding++
+		}
+	}
+	fmt.Printf("KV layout:       %d layers (%d sliding, window %d)\n", len(h0.KV.Layers), sliding, h0.KV.SlidingWindow)
+	for _, ctx := range []int{8192, 16384, 32768} {
+		fmt.Printf("KV cache @%-6d f16 %7.1f MiB   q8_0 %7.1f MiB\n", ctx,
+			float64(h0.KV.Bytes(ctx, 4, "f16", "f16"))/(1<<20),
+			float64(h0.KV.Bytes(ctx, 4, "q8_0", "q8_0"))/(1<<20))
+	}
 }
