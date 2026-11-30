@@ -144,6 +144,11 @@ func runConfigSet(d *Deps, key, value string) error {
 				return fmt.Errorf("%w: log_level must be one of debug|info|warn|error (or empty to clear), got %q", ErrUserError, value)
 			}
 		}
+		if key == "bind_host" && value != "" {
+			if err := validateBindHost(value); err != nil {
+				return err
+			}
+		}
 		if key == "telemetry_interval" && value != "" {
 			if _, err := time.ParseDuration(value); err != nil {
 				return fmt.Errorf("%w: telemetry_interval must be a Go duration (e.g. 2s, 500ms), got %q", ErrUserError, value)

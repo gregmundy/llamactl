@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"github.com/spf13/cobra"
 	"io"
 	"path/filepath"
 	"strings"
@@ -306,5 +307,61 @@ func TestConfigSetTelemetryIntervalValidation(t *testing.T) {
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("unexpected error setting %q: %v", val, err)
 		}
+	}
+}
+
+func TestConfigSetBindHostValidation(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		ok    bool
+	}{
+		{"127.0.0.1", true},
+		{"0.0.0.0", true},
+		{"127.0.0.1,100.64.0.7", true},
+		{"::1", true},
+		{"", true}, // clears the key
+		{"not a host", false},
+		{"http://127.0.0.1", false},
+		{"127.0.0.1,", false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+			d := &Deps{Config: &config.Config{}, ConfigPath: cfgPath, Stdout: io.Discard, Stderr: io.Discard}
+			cmd := newConfigCmd(d)
+			cmd.SetArgs([]string{"set", "bind_host", tc.value})
+			err := cmd.Execute()
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("set bind_host %q: %v", tc.value, err)
+				}
+				loaded, _ := config.Load(cfgPath)
+				if loaded.BindHost != tc.value {
+					t.Errorf("BindHost = %q, want %q", loaded.BindHost, tc.value)
+				}
+				return
+			}
+			if !errors.Is(err, ErrUserError) {
+				t.Errorf("set bind_host %q: err = %v, want ErrUserError", tc.value, err)
+			}
+		})
+	}
+}
+
+// Completion used a hand-maintained key list that had drifted from the
+// Config struct (no telemetry_* or memory_reserve_gib). It must offer
+// every key `config set` accepts.
+func TestConfigKeyCompletionMatchesAllowedKeys(t *testing.T) {
+	got, _ := completeConfigKeys(&cobra.Command{}, nil, "")
+	have := map[string]bool{}
+	for _, k := range got {
+		have[k] = true
+	}
+	for k := range allowedKeys() {
+		if !have[k] {
+			t.Errorf("completion is missing config key %q", k)
+		}
+	}
+	if len(got) != len(allowedKeys()) {
+		t.Errorf("completion offers %d keys, config set accepts %d", len(got), len(allowedKeys()))
 	}
 }

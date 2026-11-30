@@ -277,3 +277,21 @@ func TestFlagsFor_ExistingRecipesDoNotEmitNewFlags(t *testing.T) {
 		}
 	}
 }
+
+// Host is the bind address serve resolves from --host / bind_host. Empty
+// keeps the historical default so existing callers are unaffected.
+func TestFlagsFor_HostDefaultsToAllInterfaces(t *testing.T) {
+	args := FlagsFor(Recipes["chat"], mkModel(32768), models.Q4_K_M, "/m.gguf", mkHW(64), mkVer(4500), server.Capabilities{}, 4.4, 8080, 10)
+	if v, _ := argvFlag(args, "--host"); v != "0.0.0.0" {
+		t.Errorf("--host = %q, want 0.0.0.0", v)
+	}
+}
+
+func TestFlagsFor_HostOverride(t *testing.T) {
+	r := Recipes["chat"]
+	r.Host = "127.0.0.1"
+	args := FlagsFor(r, mkModel(32768), models.Q4_K_M, "/m.gguf", mkHW(64), mkVer(4500), server.Capabilities{}, 4.4, 8080, 10)
+	if v, _ := argvFlag(args, "--host"); v != "127.0.0.1" {
+		t.Errorf("--host = %q, want 127.0.0.1", v)
+	}
+}

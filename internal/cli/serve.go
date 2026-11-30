@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -44,6 +45,26 @@ func validateRunName(name string) error {
 	return nil
 }
 
+// serveOpts carries everything `serve` resolves from its flags.
+type serveOpts struct {
+	ID      string // installed model id
+	Name    string // run name; the launchd label is com.llamactl.<Name>
+	Port    int
+	Recipe  string
+	Detach  bool
+	DraftID string
+	Force   bool
+
+	// Host is the bind address ("" = recipes.DefaultHost).
+	Host string
+	// Ctx overrides the recipe's context size when > 0.
+	Ctx int
+	// Reasoning overrides the recipe's --reasoning value when non-empty.
+	Reasoning string
+	// Extra is appended to llama-server's argv after everything else.
+	Extra []string
+}
+
 func newServeCmd(d *Deps) *cobra.Command {
 	var port int
 	var recipe string
@@ -51,10 +72,34 @@ func newServeCmd(d *Deps) *cobra.Command {
 	var draftID string
 	var runName string
 	var forceFlag bool
+	var host string
+	var ctxSize int
+	var reasoning string
 	cmd := &cobra.Command{
-		Use:   "serve <model-id>",
+		Use:   "serve <model-id> [flags] [-- <llama-server flags>]",
 		Short: "Start llama-server for an installed model",
-		Args:  cobra.ExactArgs(1),
+		Long: `Start llama-server for an installed model.
+
+Flags come from the recipe (--recipe). --ctx, --reasoning and --host
+override single settings without changing the rest of the recipe.
+
+Anything after "--" is passed to llama-server as-is and goes last, so it
+wins over the recipe:
+
+  llamactl serve qwen3-8b --recipe agent --ctx 16384 --detach -- --cache-reuse 256 --parallel 2
+
+With --detach the full command line is stored in the LaunchAgent, so the
+service restarts with the same flags.`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			n := len(args)
+			if dash := cmd.ArgsLenAtDash(); dash >= 0 {
+				n = dash
+			}
+			if n != 1 {
+				return fmt.Errorf("%w: serve takes exactly one <model-id>, got %d (llama-server flags go after \"--\")", ErrUserError, n)
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Default name = model id. Lets single-instance users see no
 			// surprise and lets multi-instance users disambiguate
@@ -66,15 +111,35 @@ func newServeCmd(d *Deps) *cobra.Command {
 			if err := validateRunName(name); err != nil {
 				return err
 			}
-			return runServe(cmd.Context(), d, args[0], name, port, recipe, detach, draftID, forceFlag)
+			// Config supplies defaults for flags the user didn't pass.
+			if d.Config != nil {
+				if !cmd.Flags().Changed("port") && d.Config.DefaultPort > 0 {
+					port = d.Config.DefaultPort
+				}
+				if !cmd.Flags().Changed("host") {
+					host = d.Config.BindHost
+				}
+			}
+			if cmd.Flags().Changed("ctx") && ctxSize <= 0 {
+				return fmt.Errorf("%w: --ctx must be a positive token count, got %d", ErrUserError, ctxSize)
+			}
+			return runServe(cmd.Context(), d, serveOpts{
+				ID: args[0], Name: name, Port: port, Recipe: recipe,
+				Detach: detach, DraftID: draftID, Force: forceFlag,
+				Host: host, Ctx: ctxSize, Reasoning: reasoning,
+				Extra: args[1:],
+			})
 		},
 	}
-	cmd.Flags().IntVar(&port, "port", 8080, "TCP port for the OpenAI-compatible endpoint")
-	cmd.Flags().StringVar(&recipe, "recipe", recipes.DefaultRecipe, "chat | code | long-context | low-memory | agent | thinking")
+	cmd.Flags().IntVar(&port, "port", 8080, "TCP port for the OpenAI-compatible endpoint (default from config default_port, else 8080)")
+	cmd.Flags().StringVar(&recipe, "recipe", recipes.DefaultRecipe, "chat | code | long-context | xl-context | low-memory | agent | thinking")
 	cmd.Flags().BoolVar(&detach, "detach", false, "register a launchd LaunchAgent and return")
 	cmd.Flags().StringVar(&draftID, "draft", "", "draft model id for speculative decoding (must be installed)")
 	cmd.Flags().StringVar(&runName, "name", "", "run name (defaults to <model-id>; lets you run the same model multiple times in parallel)")
 	cmd.Flags().BoolVar(&forceFlag, "force", false, "bypass the memory gate (you've been warned)")
+	cmd.Flags().StringVar(&host, "host", "", "address to listen on, e.g. 127.0.0.1 or 127.0.0.1,<tailnet-ip> (default from config bind_host, else 0.0.0.0)")
+	cmd.Flags().IntVar(&ctxSize, "ctx", 0, "context size in tokens (default: the recipe's)")
+	cmd.Flags().StringVar(&reasoning, "reasoning", "", "on | off | auto: thinking for reasoning-capable models (default: the recipe's)")
 
 	// Tab completion: positional is an installed model id; --recipe is a
 	// small static set; --draft is also an installed id but filters out
@@ -91,7 +156,26 @@ func newServeCmd(d *Deps) *cobra.Command {
 	return cmd
 }
 
-func runServe(ctx context.Context, d *Deps, id, name string, requestedPort int, recipeName string, detach bool, draftID string, force bool) error {
+func runServe(ctx context.Context, d *Deps, o serveOpts) error {
+	id, name, requestedPort, recipeName := o.ID, o.Name, o.Port, o.Recipe
+	detach, draftID, force := o.Detach, o.DraftID, o.Force
+
+	// Validate everything the user typed before touching hardware, the
+	// model store, or launchd.
+	if o.Host != "" {
+		if err := validateBindHost(o.Host); err != nil {
+			return err
+		}
+	}
+	switch o.Reasoning {
+	case "", "on", "off", "auto":
+	default:
+		return fmt.Errorf("%w: --reasoning must be on, off, or auto, got %q", ErrUserError, o.Reasoning)
+	}
+	if err := validatePassthrough(o.Extra); err != nil {
+		return err
+	}
+
 	meta, err := d.ModelStore.Get(ctx, id)
 	if err != nil {
 		return fmt.Errorf("%w: model %q is not installed; run `llamactl add %s`", ErrUserError, id, id)
@@ -128,7 +212,23 @@ func runServe(ctx context.Context, d *Deps, id, name string, requestedPort int, 
 		for k := range recipes.Recipes {
 			valid = append(valid, k)
 		}
+		sort.Strings(valid)
 		return fmt.Errorf("%w: unknown recipe %q (valid: %s)", ErrUserError, recipeName, strings.Join(valid, ", "))
+	}
+	// Per-run overrides. recipe is a copy, so the shared table is untouched.
+	recipe.Host = o.Host
+	if o.Ctx > 0 {
+		recipe.CtxSize = o.Ctx
+	}
+	if o.Reasoning != "" {
+		recipe.Reasoning = o.Reasoning
+	}
+	bindHost := recipe.Host
+	if bindHost == "" {
+		bindHost = recipes.DefaultHost
+	}
+	if !bindReachesLoopback(bindHost) {
+		fmt.Fprintf(d.Stderr, "llamactl: warning: --host %s doesn't include 127.0.0.1; `llamactl status` and the telemetry sidecar reach llama-server through localhost (use e.g. --host 127.0.0.1,%s)\n", bindHost, bindHost)
 	}
 
 	model := models.Model{
@@ -172,6 +272,10 @@ func runServe(ctx context.Context, d *Deps, id, name string, requestedPort int, 
 	effectiveCtx := recipe.CtxSize
 	if model.MaxCtx > 0 && model.MaxCtx < effectiveCtx {
 		effectiveCtx = model.MaxCtx
+		if o.Ctx > 0 {
+			fmt.Fprintf(d.Stderr, "llamactl: warning: --ctx %d is above %s's trained context; using %d\n",
+				o.Ctx, model.ID, model.MaxCtx)
+		}
 	}
 	fileSize := int64(0)
 	if fi, err := os.Stat(meta.GGUFPath); err == nil {
@@ -265,6 +369,10 @@ func runServe(ctx context.Context, d *Deps, id, name string, requestedPort int, 
 			draftMeta.ID, verdict.SizeRatio)
 	}
 
+	// Passthrough args go last so they win; a recipe flag they repeat is
+	// dropped rather than left to llama-server's last-one-wins parsing.
+	argv = mergePassthrough(argv, o.Extra)
+
 	// Update metadata.LastServedAt before launching. If launch fails the
 	// timestamp is slightly inaccurate; acceptable for v1.
 	now := time.Now
@@ -276,10 +384,11 @@ func runServe(ctx context.Context, d *Deps, id, name string, requestedPort int, 
 		fmt.Fprintf(d.Stderr, "llamactl: warning: could not persist LastServedAt: %v\n", err)
 	}
 
+	endpoint := fmt.Sprintf("http://%s:%d", endpointHost(bindHost), chosen)
 	if detach {
-		return runServeDetached(ctx, d, name, resolution.Path, argv, chosen, recipe.Name)
+		return runServeDetached(ctx, d, name, resolution.Path, argv, endpoint, recipe.Name)
 	}
-	return runServeForeground(ctx, d, name, resolution.Path, argv, chosen, recipe.Name)
+	return runServeForeground(ctx, d, name, resolution.Path, argv, endpoint, recipe.Name)
 }
 
 // lookupMaxCtx returns Model.MaxCtx if the model is in PreferredIDs,
@@ -292,7 +401,7 @@ func lookupMaxCtx(meta models.Metadata) int {
 	return 0
 }
 
-func runServeForeground(ctx context.Context, d *Deps, name, llamaServer string, argv []string, port int, recipeName string) error {
+func runServeForeground(ctx context.Context, d *Deps, name, llamaServer string, argv []string, endpoint, recipeName string) error {
 	if err := os.MkdirAll(d.LogsDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir logs: %w", err)
 	}
@@ -307,7 +416,7 @@ func runServeForeground(ctx context.Context, d *Deps, name, llamaServer string, 
 	}
 	defer logFile.Close()
 
-	fmt.Fprintf(d.Stdout, "starting llama-server (recipe=%s, port=%d)…\n", recipeName, port)
+	fmt.Fprintf(d.Stdout, "starting llama-server (recipe=%s, endpoint %s)…\n", recipeName, endpoint)
 
 	cmd := exec.CommandContext(ctx, llamaServer, argv...)
 	// Override the default Cancel (SIGKILL) with SIGTERM + 5s grace.
@@ -319,7 +428,7 @@ func runServeForeground(ctx context.Context, d *Deps, name, llamaServer string, 
 	return cmd.Run()
 }
 
-func runServeDetached(ctx context.Context, d *Deps, name, llamaServer string, argv []string, port int, recipeName string) error {
+func runServeDetached(ctx context.Context, d *Deps, name, llamaServer string, argv []string, endpoint, recipeName string) error {
 	label := "com.llamactl." + name
 	if err := os.MkdirAll(d.LaunchAgentsDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir LaunchAgents: %w", err)
@@ -394,8 +503,8 @@ func runServeDetached(ctx context.Context, d *Deps, name, llamaServer string, ar
 	for {
 		info, _ := d.LaunchdService.Print(ctx, label)
 		if info.PID > 0 {
-			fmt.Fprintf(d.Stdout, "service %s started (pid=%d, recipe=%s); endpoint http://localhost:%d\n",
-				name, info.PID, recipeName, port)
+			fmt.Fprintf(d.Stdout, "service %s started (pid=%d, recipe=%s); endpoint %s\n",
+				name, info.PID, recipeName, endpoint)
 			return nil
 		}
 		if now().After(deadline) {
