@@ -41,3 +41,35 @@ func LoadEstimate(fileSize int64, _ models.Arch, ctx int) int64 {
 	}
 	return int64(float64(fileSize) * multiplier)
 }
+
+// LoadEstimateWithKV returns the expected footprint of a llama-server
+// whose KV cache has been sized from the model's GGUF header:
+//
+//	file + KV cache + runtime overhead
+//
+// Runtime overhead covers what llama-server holds beyond the weights and
+// the cache: compute buffers (~320–390 MiB at 8K–16K ctx) and a host-side
+// copy of some tensors (~8% of the file), measured against llama-server's
+// own memory breakdown. It is max(512 MiB, 8% of file) + 512 MiB.
+//
+// Unlike LoadEstimate's ctx tiers this follows the model's real geometry
+// and the cache type, so a q8_0 cache or a sliding-window model is not
+// charged for memory it never allocates.
+func LoadEstimateWithKV(fileSize, kvBytes int64) int64 {
+	if fileSize <= 0 {
+		return 0
+	}
+	if kvBytes < 0 {
+		kvBytes = 0
+	}
+	return fileSize + kvBytes + runtimeOverhead(fileSize)
+}
+
+func runtimeOverhead(fileSize int64) int64 {
+	const half = int64(512) << 20
+	hostCopy := fileSize * 8 / 100
+	if hostCopy < half {
+		hostCopy = half
+	}
+	return hostCopy + half
+}

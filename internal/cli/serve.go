@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/gregmundy/llamactl/internal/gguf"
 	"github.com/gregmundy/llamactl/internal/launchd"
 	"github.com/gregmundy/llamactl/internal/models"
 	"github.com/gregmundy/llamactl/internal/platform"
@@ -307,6 +309,7 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 		FileSize:     fileSize,
 		Arch:         meta.Arch,
 		Ctx:          effectiveCtx,
+		KVBytes:      kvCacheBytes(meta.GGUFPath, effectiveCtx, recipe, o.Extra),
 		Memsize:      int64(hw.RAMBytes),
 		ReserveBytes: reserve,
 		Force:        force,
@@ -406,6 +409,37 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 		return runServeDetached(ctx, d, name, resolution.Path, argv, endpoint, recipe.Name)
 	}
 	return runServeForeground(ctx, d, name, resolution.Path, argv, endpoint, recipe.Name)
+}
+
+// defaultServerSlots is llama-server's slot count when --parallel isn't
+// given ("auto"). Sliding-window KV caches scale with it.
+const defaultServerSlots = 4
+
+// kvCacheBytes sizes the KV cache llama-server will allocate for this
+// serve from the model's GGUF header, using the cache types and slot
+// count the final command line will carry (recipe values unless a
+// passthrough flag replaces them). Returns 0 when the header can't be
+// read or lacks attention geometry; the gate then falls back to its
+// coarse ctx-tier estimate.
+func kvCacheBytes(ggufPath string, ctx int, recipe recipes.Recipe, extra []string) int64 {
+	header, err := gguf.ReadHeader(ggufPath)
+	if err != nil {
+		return 0
+	}
+	kType, vType := recipe.CacheTypeK, recipe.CacheTypeV
+	if v, ok := passthroughValue(extra, "--cache-type-k", "-ctk"); ok {
+		kType = v
+	}
+	if v, ok := passthroughValue(extra, "--cache-type-v", "-ctv"); ok {
+		vType = v
+	}
+	slots := defaultServerSlots
+	if v, ok := passthroughValue(extra, "--parallel", "-np"); ok {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			slots = n
+		}
+	}
+	return header.KV.Bytes(ctx, slots, kType, vType)
 }
 
 // userHome returns the user's home directory through the Deps seam.

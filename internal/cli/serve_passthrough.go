@@ -161,3 +161,25 @@ func endpointHost(host string) string {
 	}
 	return first
 }
+
+// passthroughValue returns the value a passthrough flag was given, in
+// either "--flag value" or "--flag=value" form, trying each spelling.
+// The last occurrence wins, as it does in llama-server.
+func passthroughValue(extra []string, spellings ...string) (string, bool) {
+	want := map[string]bool{}
+	for _, s := range spellings {
+		want[s] = true
+	}
+	value, found := "", false
+	for i, tok := range extra {
+		if !want[flagName(tok)] {
+			continue
+		}
+		if _, v, ok := strings.Cut(tok, "="); ok {
+			value, found = v, true
+		} else if i+1 < len(extra) && flagName(extra[i+1]) == "" {
+			value, found = extra[i+1], true
+		}
+	}
+	return value, found
+}

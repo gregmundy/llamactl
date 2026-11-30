@@ -195,3 +195,37 @@ func TestCheckServe_ProbeError_ForceProceeds(t *testing.T) {
 		t.Errorf("Force should override probe error: %+v", got)
 	}
 }
+
+// The 16 GiB Mac mini case: budget 10 GiB, a 6.6 GiB model at ctx 16384
+// with a q8_0 KV cache. The tier estimate (×1.8 = 11.9 GiB) refuses it;
+// the real footprint is 8.5 GiB.
+func TestCheckServe_KVBytesAdmitsWhatTierEstimateRefuses(t *testing.T) {
+	const MiB = int64(1) << 20
+	req := ServeRequest{
+		ModelID: "gemma-4-12b-it", FileSize: 7_121_861_440, Ctx: 16384,
+		Memsize: 16 * GiB, ReserveBytes: DefaultReserveBytes,
+	}
+	if got := CheckServe(context.Background(), fakeRunning{}, req); got.Allow {
+		t.Fatalf("precondition: without KVBytes the tier estimate should refuse this, got Allow")
+	}
+	req.KVBytes = 901 * MiB
+	if got := CheckServe(context.Background(), fakeRunning{}, req); !got.Allow {
+		t.Errorf("with the measured KV size the model fits in 10 GiB; got refusal:\n%s", got.Reason)
+	}
+}
+
+func TestCheckServe_KVBytesStillRefusesWhenOverBudget(t *testing.T) {
+	const MiB = int64(1) << 20
+	got := CheckServe(context.Background(), fakeRunning{}, ServeRequest{
+		ModelID: "big", FileSize: 9 * GiB, Ctx: 32768, KVBytes: 2048 * MiB,
+		Memsize: 16 * GiB, ReserveBytes: DefaultReserveBytes,
+	})
+	if got.Allow {
+		t.Fatalf("9 GiB file + 2 GiB KV + runtime exceeds a 10 GiB budget; got Allow")
+	}
+	for _, want := range []string{"KV cache", "2.0 GiB", "ctx=32768"} {
+		if !strings.Contains(got.Reason, want) {
+			t.Errorf("Reason should break the estimate down (missing %q):\n%s", want, got.Reason)
+		}
+	}
+}

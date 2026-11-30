@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gregmundy/llamactl/internal/config"
+	"github.com/gregmundy/llamactl/internal/gguftest"
 	"github.com/gregmundy/llamactl/internal/hardware"
 	"github.com/gregmundy/llamactl/internal/launchd"
 	"github.com/gregmundy/llamactl/internal/models"
@@ -1311,5 +1312,85 @@ func TestServeDetachedLeavesNonShimPathAlone(t *testing.T) {
 	}
 	if got := plistProgram(t, d, "qwen2.5-7b-instruct"); got != "/opt/homebrew/bin/llama-server" {
 		t.Errorf("plist program = %q, want the resolved path unchanged", got)
+	}
+}
+
+// --- memory gate sized from the model's GGUF header ---
+
+// writeModelGGUF replaces the test model's file with a real GGUF header
+// describing a dense transformer (layers × 8 KV heads × 128 dims), then
+// extends it sparsely to sizeBytes so os.Stat reports a realistic size.
+func writeModelGGUF(t *testing.T, d *Deps, layers uint32, sizeBytes int64) {
+	t.Helper()
+	meta, _ := d.ModelStore.Get(context.Background(), "qwen2.5-7b-instruct")
+	u32 := func(k string, v uint32) gguftest.KV { return gguftest.KV{Key: k, Type: gguftest.TypeU32, Value: v} }
+	body := gguftest.Build(t, 3,
+		gguftest.KV{Key: "general.architecture", Type: gguftest.TypeString, Value: "qwen2"},
+		u32("qwen2.block_count", layers),
+		u32("qwen2.embedding_length", 4096),
+		u32("qwen2.attention.head_count", 32),
+		u32("qwen2.attention.head_count_kv", 8),
+	)
+	if err := os.MkdirAll(filepath.Dir(meta.GGUFPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(meta.GGUFPath, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(meta.GGUFPath, sizeBytes); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The Mac mini case: 16 GiB host (10 GiB budget), a 6.6 GiB model, ctx
+// 16384. The ctx-tier estimate (×1.8 = 11.9 GiB) refused it. Sized from
+// the header — 28 layers → 1.75 GiB of f16 KV — it needs about 9.4 GiB.
+func TestServe_MemoryGate_UsesHeaderGeometry(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	d.HardwareDetector = fakeHardwareDetector{Info: hardware.Info{RAMBytes: 16 * (1 << 30)}}
+	writeModelGGUF(t, d, 28, 7_121_861_440)
+
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--ctx", "16384"); err != nil {
+		t.Fatalf("a 6.6 GiB model with 1.75 GiB of KV fits a 10 GiB budget; got: %v", err)
+	}
+}
+
+// The KV cache type is part of the estimate: at ctx 32768 the same model
+// needs 3.5 GiB of f16 KV (over budget) but 1.86 GiB at q8_0 (fits).
+func TestServe_MemoryGate_HonorsCacheType(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	d.HardwareDetector = fakeHardwareDetector{Info: hardware.Info{RAMBytes: 16 * (1 << 30)}}
+	writeModelGGUF(t, d, 28, 7_121_861_440)
+
+	_, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--ctx", "32768")
+	if err == nil || !strings.Contains(err.Error(), "KV cache") {
+		t.Fatalf("chat recipe (f16 KV) at ctx 32768 should be refused with a KV breakdown, got: %v", err)
+	}
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--ctx", "32768",
+		"--", "-ctk", "q8_0", "-ctv", "q8_0"); err != nil {
+		t.Errorf("the same serve with a q8_0 KV cache fits; got: %v", err)
+	}
+	// long-context carries q8_0 in the recipe itself.
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--recipe", "long-context"); err != nil {
+		t.Errorf("long-context (q8_0 KV, ctx 32768) fits; got: %v", err)
+	}
+}
+
+func TestPassthroughValue(t *testing.T) {
+	extra := []string{"--cache-reuse", "256", "-ctk", "q8_0", "--parallel=2", "--mlock"}
+	for _, tc := range []struct {
+		spellings []string
+		want      string
+		ok        bool
+	}{
+		{[]string{"--cache-type-k", "-ctk"}, "q8_0", true},
+		{[]string{"--parallel", "-np"}, "2", true},
+		{[]string{"--cache-type-v", "-ctv"}, "", false},
+		{[]string{"--mlock"}, "", false}, // present but has no value
+	} {
+		got, ok := passthroughValue(extra, tc.spellings...)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("passthroughValue(%v) = %q, %v; want %q, %v", tc.spellings, got, ok, tc.want, tc.ok)
+		}
 	}
 }

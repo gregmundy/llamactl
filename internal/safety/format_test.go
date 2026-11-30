@@ -20,6 +20,7 @@ func TestFormatServeReason_RunningSet(t *testing.T) {
 		6*GiB,                    // reserve
 		32768,                    // ctx
 		21*GiB,                   // fileSize
+		0,                        // kvBytes (tier estimate)
 		runs,
 	)
 	for _, want := range []string{
@@ -40,7 +41,7 @@ func TestFormatServeReason_Solo(t *testing.T) {
 		"qwen3.6-35b-a3b",
 		18*GiB, 0,
 		int64(37.8*float64(gib)),
-		24*GiB, 6*GiB, 32768, 21*GiB,
+		24*GiB, 6*GiB, 32768, 21*GiB, 0,
 		nil, // no running set
 	)
 	if !strings.Contains(got, "0 B") {
