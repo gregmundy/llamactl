@@ -129,15 +129,24 @@ After release: update `project_state.md` memory with what shipped + any new defe
 
 ## Configuration
 
-Six keys in `~/.config/llamactl/config.yaml`:
+Keys in `~/.config/llamactl/config.yaml` (plus `telemetry_*`, `memory_reserve_gib`, `storage_headroom_gib`; `config` completion is derived from the struct):
 - `llama_server_path` — path override for discovery
-- `default_port` — int 1-65535
+- `default_port` — int 1-65535; default for `serve --port`
+- `bind_host` — default for `serve --host` (llama-server `--host` syntax; unset = 0.0.0.0)
 - `models_dir` — path override for the GGUF directory
 - `hf_token` — Hugging Face API token (precedence: `LLAMACTL_HF_TOKEN` env > `HF_TOKEN` env > config)
 - `log_level` — debug/info/warn/error
 - `api_key` — endpoint auth token (precedence: `LLAMACTL_API_KEY` env > config)
 
 `config.Save` is atomic temp+rename with mode `0600`. Secrets (`api_key`, `hf_token`) redact as `********` in `config list`.
+
+## Verify against the real thing
+
+`llama-server` changes its output and flags between releases, and synthetic tests only know the strings we typed into them. v1.8.0 shipped unable to serve with llama.cpp v1.0.0 because `--version` changed shape. When touching version parsing, capability probing, or memory estimates:
+
+- Capture real output from the active build and pin it in a test (see `semverVersionOutput`, and the KV tests pinned to llama-server's `KV buffer size` log lines).
+- `llama-server -lv 4` prints `llama_kv_cache: size = …` and a `memory breakdown` table; `go run ./cmd/gguf-inspect <file>` prints what llamactl computes for the same file. They should agree.
+- `launchctl print` output has nested `state =` lines; a `KeepAlive` job that keeps exiting is registered with no `pid`.
 
 ## Don't do these things
 
