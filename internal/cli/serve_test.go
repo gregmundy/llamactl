@@ -1394,3 +1394,13 @@ func TestPassthroughValue(t *testing.T) {
 		}
 	}
 }
+
+// llama.cpp v1.x reports a semver; a release whose build counter happens
+// to be absent (0) must not be refused as "below minimum build".
+func TestServeAcceptsSemverLlamaServer(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	d.ServerProber = fakeProberPhase3{Version: server.Version{Semver: "1.2.3", SHA: "a1b2c3d"}}
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach"); err != nil {
+		t.Fatalf("serve with a semver llama-server: %v", err)
+	}
+}

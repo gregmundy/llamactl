@@ -190,8 +190,8 @@ func FlagsFor(r Recipe, m models.Model, _ models.Quant, ggufPath string,
 // enough (or appears to be a llamavm-managed custom build using the
 // cmake counter, which we assume is modern).
 func shouldAddFlashAttn(v server.Version) bool {
-	if v.Build < 100 {
+	if v.Semver == "" && v.Build < 100 {
 		return true
 	}
-	return v.Build >= MinFlashAttnBuild
+	return v.AtLeast(MinFlashAttnBuild)
 }

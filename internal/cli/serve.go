@@ -213,7 +213,7 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	if err != nil {
 		return fmt.Errorf("probe llama-server: %w", err)
 	}
-	if ver.Build < MinLlamaServerBuild {
+	if !ver.AtLeast(MinLlamaServerBuild) {
 		return fmt.Errorf("%w: llama-server at %s (build %d) below minimum supported build %d",
 			ErrUserError, resolution.Path, ver.Build, MinLlamaServerBuild)
 	}

@@ -295,3 +295,18 @@ func TestFlagsFor_HostOverride(t *testing.T) {
 		t.Errorf("--host = %q, want 127.0.0.1", v)
 	}
 }
+
+// A semver llama.cpp release is modern whatever its build counter says.
+// Pre-fix, a counter between 100 and 2699 would have dropped --flash-attn.
+func TestFlagsFor_FlashAttnOnSemverRelease(t *testing.T) {
+	for _, ver := range []server.Version{
+		{Semver: "1.0.0-dev", Build: 1},
+		{Semver: "1.2.3", Build: 500},
+		{Semver: "1.2.3"},
+	} {
+		args := FlagsFor(Recipes["chat"], mkModel(32768), models.Q4_K_M, "/m.gguf", mkHW(64), ver, server.Capabilities{FlashAttnTristate: true}, 4.4, 8080, 10)
+		if v, _ := argvFlag(args, "--flash-attn"); v != "on" {
+			t.Errorf("%+v: --flash-attn = %q, want on", ver, v)
+		}
+	}
+}
