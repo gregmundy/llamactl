@@ -246,3 +246,29 @@ func TestKVBytesPerElement(t *testing.T) {
 		}
 	}
 }
+
+// A second architecture, pinned to llama-server's log for
+// Qwen/Qwen3-0.6B-GGUF Q8_0 (llama.cpp v1.0.0, Apple M5):
+//
+//	ctx 8192  f16:  896.00 MiB (8192 cells, 28 layers)
+//	ctx 16384 q8_0: 952.00 MiB
+//
+// The file's explicit key_length (128) is twice embedding_length /
+// head_count (64), so deriving the head size would halve the estimate.
+func TestKVLayout_Qwen3MatchesLlamaServerLog(t *testing.T) {
+	h := parse(t,
+		arch("qwen3"),
+		u32("qwen3.block_count", 28),
+		u32("qwen3.embedding_length", 1024),
+		u32("qwen3.attention.head_count", 16),
+		u32("qwen3.attention.head_count_kv", 8),
+		u32("qwen3.attention.key_length", 128),
+		u32("qwen3.attention.value_length", 128),
+	)
+	if got := h.KV.Bytes(8192, 4, "f16", "f16"); got != 896*MiB {
+		t.Errorf("ctx 8192 f16 = %d MiB, want 896", got/MiB)
+	}
+	if got := h.KV.Bytes(16384, 4, "q8_0", "q8_0"); got != 952*MiB {
+		t.Errorf("ctx 16384 q8_0 = %d MiB, want 952", got/MiB)
+	}
+}
