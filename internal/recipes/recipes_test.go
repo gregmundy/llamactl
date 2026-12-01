@@ -105,6 +105,27 @@ func TestFlagsFor_MlockOnLargeHost(t *testing.T) {
 	}
 }
 
+func TestFlagsFor_MlockUsesLoadModeWhenSupported(t *testing.T) {
+	// llama.cpp v1.x rejects --mlock ("invalid argument"); the same
+	// behavior is spelled --load-mode mmap+mlock.
+	caps := server.Capabilities{FlashAttnTristate: true, LoadMode: true}
+	args := FlagsFor(Recipes["chat"], mkModel(32768), models.Q4_K_M, "/x", mkHW(64), mkVer(4500), caps, 4.4, 8080, 10)
+	if argvHasFlag(args, "--mlock") {
+		t.Error("--mlock emitted for a llama-server that takes --load-mode")
+	}
+	if v, _ := argvFlag(args, "--load-mode"); v != "mmap+mlock" {
+		t.Errorf("--load-mode = %q, want mmap+mlock", v)
+	}
+}
+
+func TestFlagsFor_NoLoadModeOnTightHost(t *testing.T) {
+	caps := server.Capabilities{FlashAttnTristate: true, LoadMode: true}
+	args := FlagsFor(Recipes["chat"], mkModel(32768), models.Q5_K_M, "/x", mkHW(16), mkVer(4500), caps, 10.4, 8080, 10)
+	if argvHasFlag(args, "--load-mode") || argvHasFlag(args, "--mlock") {
+		t.Error("expected no memory-lock flag on tight host")
+	}
+}
+
 func TestFlagsFor_NoMlockOnTightHost(t *testing.T) {
 	// 16 GB host serving a 14B Q5_K_M (10.4GB) — budget = 0.72, no mlock
 	args := FlagsFor(Recipes["chat"], mkModel(32768), models.Q5_K_M, "/x", mkHW(16), mkVer(4500), server.Capabilities{FlashAttnTristate: true}, 10.4, 8080, 10)

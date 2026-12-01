@@ -10,6 +10,10 @@ type Capabilities struct {
 	// builds accept a bare `--flash-attn` flag and would error with
 	// "expected value" if we passed `--flash-attn on`.
 	FlashAttnTristate bool
+	// LoadMode is true when --help lists `--load-mode MODE`. llama.cpp
+	// v1.x folded --mlock and --no-mmap into it and rejects the old
+	// flags with "invalid argument".
+	LoadMode bool
 }
 
 // parseHelpForCaps extracts capability flags from the combined
@@ -29,5 +33,26 @@ func parseHelpForCaps(help string) Capabilities {
 			break
 		}
 	}
+	for _, line := range strings.Split(help, "\n") {
+		if hasHelpFlag(line, "--load-mode") {
+			c.LoadMode = true
+			break
+		}
+	}
 	return c
+}
+
+// hasHelpFlag reports whether a --help line defines flag, as opposed to
+// mentioning it in another flag's description. Definition lines start at
+// column 0 with the flag spellings, comma-separated.
+func hasHelpFlag(line, flag string) bool {
+	if line == "" || line[0] != '-' {
+		return false
+	}
+	for _, f := range strings.Fields(line) {
+		if strings.TrimSuffix(f, ",") == flag {
+			return true
+		}
+	}
+	return false
 }

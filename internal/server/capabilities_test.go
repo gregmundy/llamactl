@@ -82,3 +82,36 @@ func TestProberCapabilitiesRunnerError(t *testing.T) {
 		t.Errorf("err = %v, want wraps 'boom'", err)
 	}
 }
+
+// loadModeHelp is copied from `llama-server --help` of llama.cpp v1.0.0
+// (b1b770d), which removed --mlock in favor of --load-mode.
+const loadModeHelp = `--rpc SERVERS                           comma-separated list of RPC servers (host:port)
+                                        (env: LLAMA_ARG_RPC)
+-lm,   --load-mode MODE                 model loading mode (default: auto)
+                                        - auto: mmap, unless a device does not support it
+                                        - none: no special loading mode
+                                        - mmap: memory-map model (if mmap disabled, slower load but may reduce
+                                        pageouts if not using mlock)
+                                        - mlock: force system to keep model in RAM rather than swapping or
+                                        compressing
+                                        - mmap+mlock: mmap + force system to keep model in RAM rather than
+                                        swapping or compressing
+                                        - dio: use DirectIO if available
+                                        (env: LLAMA_ARG_LOAD_MODE)
+`
+
+func TestParseHelpForCaps_LoadMode(t *testing.T) {
+	if caps := parseHelpForCaps(loadModeHelp); !caps.LoadMode {
+		t.Errorf("LoadMode = false, want true for help that lists --load-mode")
+	}
+}
+
+func TestParseHelpForCaps_LegacyMlock(t *testing.T) {
+	help := `--mlock                                 force system to keep model in RAM rather than swapping or compressing
+                                        (env: LLAMA_ARG_MLOCK)
+--no-mmap                               do not memory-map model
+`
+	if caps := parseHelpForCaps(help); caps.LoadMode {
+		t.Errorf("LoadMode = true, want false for help that only lists --mlock")
+	}
+}
