@@ -15,8 +15,8 @@ import (
 type MlockMode int
 
 const (
-	MlockAuto MlockMode = iota // include --mlock when usable_gb > size_gb + 4
-	MlockOff                   // never include --mlock
+	MlockAuto MlockMode = iota // lock the model in RAM (--mlock, or --load-mode mmap+mlock) when usable_gb > size_gb + 4
+	MlockOff                   // never lock the model in RAM
 )
 
 type Recipe struct {
@@ -152,7 +152,11 @@ func FlagsFor(r Recipe, m models.Model, _ models.Quant, ggufPath string,
 	if r.MlockMode == MlockAuto {
 		usableGB := models.GpuAddressableGB(hw) - models.OSOverheadGB - models.HeadroomGB
 		if usableGB > sizeGB+4.0 {
-			args = append(args, "--mlock")
+			if caps.LoadMode {
+				args = append(args, "--load-mode", "mmap+mlock")
+			} else {
+				args = append(args, "--mlock")
+			}
 		}
 	}
 
