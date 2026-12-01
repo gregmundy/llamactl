@@ -1,6 +1,6 @@
 # llamactl — User Manual
 
-**Version:** v1.9.1
+**Version:** v1.9.2
 **Date:** 2026-05-25
 **Audience:** Product manager sign-off + end users.
 
@@ -526,7 +526,7 @@ A recipe is a named tuning bundle that maps to `llama-server` flags. Seven ship 
 | `agent` | 8 192 | f16 / f16 | auto | Deterministic, non-interactive utility workloads (summarize / extract / classify / rewrite / agent offload). Forces `--reasoning off`. |
 | `thinking` | 8 192 | f16 / f16 | auto | Deep-reasoning workloads on Qwen3 / DeepSeek-R1. Deterministic sampling like `agent` but with `--reasoning on` and doubled predict budget. |
 
-**Mlock auto** adds `--mlock` when usable RAM is at least 4 GB greater than the model's weight size. **Mlock off** never adds `--mlock` regardless of headroom (used by `low-memory`).
+**Mlock auto** locks the model in RAM when usable RAM is at least 4 GB greater than the model's weight size: `--load-mode mmap+mlock` on llama.cpp v1.x, `--mlock` on older builds. **Mlock off** never adds either flag regardless of headroom (used by `low-memory`).
 
 The recipe also drives:
 - `--flash-attn on` (tristate) when llama-server build supports it; bare `--flash-attn` for older builds.
@@ -612,7 +612,7 @@ These are baked into the launched `llama-server` process and can't change per re
 |---|---|---|
 | `--ctx-size` | KV cache is sized at load time | Restart with `--recipe long-context` (or a custom recipe). |
 | `--cache-type-k`/`-v` | KV layout is fixed at load | Restart with a different recipe. |
-| `--mlock` | OS memory locking happens at startup | Restart. |
+| `--mlock` / `--load-mode` | OS memory locking happens at startup | Restart. |
 | `--flash-attn` | Compiled into the inference path | Restart. |
 | `--reasoning` (`on`/`off`) | Server-wide policy | Restart with `--recipe thinking` (on), `--recipe agent` (off), or any other (server's `auto` default). |
 | Recipe context (`8192`/`16384`/...) | Same as `--ctx-size` | Pick a different recipe at serve time. |
@@ -945,6 +945,7 @@ The PRD called out the following as **out of scope** for v1. Re-elevation in lat
 | v1.7.1 | 2026-05-25 | Hotfix: `fit` and `add` now skip `mtp-` (Multi-Token-Prediction) auxiliary GGUFs that ship alongside real weights in some repos. Pre-fix, `add --quant Q8_0` against such a repo silently installed a tiny draft instead of the real model. |
 | v1.8.0 | 2026-05-27 | New `xl-context` recipe (ctx 65 536, q8_0/q8_0 KV) for very long inputs on models actually trained for it (Qwen2.5, Llama-3.1, Gemma-4). Memory gate tier-split: the old single 32K–128K band (2.5×) was over-refusing at the low end and could under-refuse at the high end; replaced with `≤65536 → 2.0×` and `≤131072 → 3.0×`. `IdentifyFromArgv` updated so clamped long-context (q8_0 below 32K) still resolves correctly now that xl-context shares the same cache combo. |
 | v1.9.1 | 2026-11-30 | Always-on robustness. (v1.9.0 was tagged but never published: the release workflow named a GitHub runner that had been retired. v1.9.1 is the same code with the workflow fixed.) Fix: `llama-server --version` from llama.cpp v1.x (`version: 1.0.0-dev (build 1, commit …)`) is parsed; before, every `serve` failed at the version probe with a current llama.cpp. Fix: `serve --detach` over a registered-but-not-running service no longer dies with `bootstrap: exit status 5`; `status` shows such a service as `restarting (exit N)`. Fix: detached services are pinned to the concrete llamavm binary instead of the shim. Fix: MTP drafts under an `MTP/` directory are no longer taken for the Q8_0 weights. Fix: `default_port` is honored. New: `serve --host` / `bind_host`, `--ctx`, `--reasoning`, and `-- <llama-server flags>`. Memory gate sized from the model's GGUF header (real KV cache for the ctx and cache type) instead of a ctx-tier multiplier. |
+| v1.9.2 | 2026-11-30 | Hotfix: llama.cpp v1.x removed `--mlock` (`error: invalid argument: --mlock`), so `serve` crash-looped for any model small enough to get it (model size + 4 GB under the usable budget). `serve` now probes `--help` for `--load-mode` and emits `--load-mode mmap+mlock` there; older builds keep `--mlock`. A passthrough `--load-mode` / `-lm` replaces the recipe's copy. |
 
 ---
 
