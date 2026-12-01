@@ -102,18 +102,14 @@ func completeRecipeNames(cmd *cobra.Command, args []string, toComplete string) (
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
-// configKeys is the static set `config get/set` accepts. Hand-maintained
-// to match the yaml tags on config.Config — that struct rarely changes
-// and a drift here would be caught by the unknown-key path in runConfigSet.
-var configKeys = []string{
-	"api_key",
-	"default_port",
-	"hf_token",
-	"llama_server_path",
-	"log_level",
-	"models_dir",
-}
-
+// completeConfigKeys offers every key `config get/set` accepts, derived
+// from the yaml tags on config.Config so it can't drift from the struct.
 func completeConfigKeys(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	return configKeys, cobra.ShellCompDirectiveNoFileComp
+	keys := allowedKeys()
+	out := make([]string, 0, len(keys))
+	for k := range keys {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out, cobra.ShellCompDirectiveNoFileComp
 }

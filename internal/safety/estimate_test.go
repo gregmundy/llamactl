@@ -64,3 +64,59 @@ func TestLoadEstimate_NegativeCtxTreatedAsBase(t *testing.T) {
 		t.Errorf("LoadEstimate(%d, ..., -1) = %d, want %d (base tier)", file, got, want)
 	}
 }
+
+// Measured on Apple M5 with llama.cpp v1.0.0, gemma-4-12b-it Q4_K_M
+// (7,121,861,440 bytes), from llama-server's memory breakdown: Metal
+// (model + context + compute) plus host. The estimate must never come in
+// under what the server uses, and should stay within 5% above it.
+func TestLoadEstimateWithKV_MatchesMeasuredServer(t *testing.T) {
+	const MiB = int64(1) << 20
+	const file = int64(7_121_861_440)
+	cases := []struct {
+		name     string
+		kvMiB    int64
+		measured int64 // MiB
+	}{
+		{"ctx 8192, f16 KV", 1568, 8664 + 582},
+		{"ctx 16384, f16 KV", 1696, 8860 + 590},
+		{"ctx 16384, q8_0 KV", 901, 8068 + 641},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := LoadEstimateWithKV(file, tc.kvMiB*MiB) / MiB
+			if got < tc.measured {
+				t.Errorf("estimate %d MiB is under the measured %d MiB", got, tc.measured)
+			}
+			if limit := tc.measured * 105 / 100; got > limit {
+				t.Errorf("estimate %d MiB is more than 5%% over the measured %d MiB", got, tc.measured)
+			}
+		})
+	}
+}
+
+// The old ×1.8 tier put the same model at 11.9 GiB for ctx 16384 — 3 GiB
+// over what it uses, and over a 16 GiB Mac's 10 GiB budget.
+func TestLoadEstimateWithKV_BelowTierMultiplierForRealModel(t *testing.T) {
+	const MiB = int64(1) << 20
+	const file = int64(7_121_861_440)
+	withKV := LoadEstimateWithKV(file, 901*MiB)
+	tier := LoadEstimate(file, models.ArchGemma4, 16384)
+	if withKV >= tier {
+		t.Errorf("KV-based estimate %d should be below the tier estimate %d", withKV, tier)
+	}
+}
+
+func TestLoadEstimateWithKV_SmallModelKeepsRuntimeFloor(t *testing.T) {
+	const MiB = int64(1) << 20
+	// A 400 MiB model still needs compute buffers and host-side overhead.
+	got := LoadEstimateWithKV(400*MiB, 100*MiB)
+	if got < (400+100+1024)*MiB {
+		t.Errorf("estimate %d MiB lacks the 1 GiB runtime floor", got/MiB)
+	}
+}
+
+func TestLoadEstimateWithKV_ZeroFile(t *testing.T) {
+	if got := LoadEstimateWithKV(0, 1<<30); got != 0 {
+		t.Errorf("LoadEstimateWithKV(0, …) = %d, want 0", got)
+	}
+}

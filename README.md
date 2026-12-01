@@ -66,7 +66,7 @@ llamactl stop qwen2.5-3b-instruct
 
 ## Recipes
 
-`serve` flags are assembled from a named recipe. Default is `chat`.
+`serve` flags are assembled from a named recipe. Default is `chat`. `--ctx` and `--reasoning` override one setting of a recipe, and flags after `--` go straight to `llama-server` (see [Always-on serving](#always-on-serving)).
 
 | Recipe | Context | KV cache | Notes |
 | --- | --- | --- | --- |
@@ -146,11 +146,36 @@ Aider, Continue, Cursor, and Zed all accept a custom OpenAI base URL. Set the pr
 
 ### Remote access
 
-`llama-server` binds to `0.0.0.0`, so any host on your Tailnet can reach it:
+By default `llama-server` binds to `0.0.0.0`, so any host on your Tailnet can reach it:
 
 ```
 base_url=http://llm-mini.tailnet.ts.net:8080/v1
 ```
+
+`0.0.0.0` also means every other network the Mac is on. To narrow it, set the bind address per serve or once in config:
+
+```sh
+llamactl serve <id> --detach --host 127.0.0.1,100.64.0.7   # loopback + this Mac's Tailnet IP
+llamactl config set bind_host 127.0.0.1                    # default for every serve
+```
+
+`--host` takes what `llama-server --host` takes: an IP, a hostname, or a comma-separated list. Keep `127.0.0.1` in the list, because `llamactl status` and the telemetry daemon reach the server through localhost. With `bind_host 127.0.0.1` you can put `tailscale serve --bg 8080` in front for Tailnet-only HTTPS.
+
+## Always-on serving
+
+`serve --detach` registers a LaunchAgent with `KeepAlive`, so the server restarts if it exits and starts again at login. Things worth knowing for a box you leave running:
+
+```sh
+llamactl serve <id> --detach --recipe agent --ctx 16384 --host 127.0.0.1,<tailnet-ip> \
+  -- --cache-reuse 256
+```
+
+- **One setting at a time.** `--ctx N` and `--reasoning on|off|auto` override the recipe's context size and thinking mode without changing the rest of it.
+- **Anything else goes after `--`.** Those flags are passed to `llama-server` last, so they win, and they are stored in the LaunchAgent so restarts keep them. A recipe flag you repeat there is replaced, not duplicated. Flags llamactl manages itself (`--model`, `--host`, `--port`, `--ctx-size`, `--api-key`, `--model-draft`) are refused with a pointer to the llamactl way to set them.
+- **`--parallel N` splits the context.** With an explicit `--parallel`, each slot gets `ctx / N` tokens. Leave it off unless you need concurrent requests.
+- **The llama.cpp build is pinned.** If `llama-server` comes from llamavm, the LaunchAgent gets the concrete binary (`~/.llamavm/versions/<tag>/bin/llama-server`), not the shim. `llamavm use` won't change a running service; run `serve --detach` again to move it to the new build. If you `llamavm uninstall` that tag, `llamactl doctor` flags the stale plist.
+- **A server that keeps dying shows as `restarting (exit N)`** in `llamactl status`. The reason is in `~/Library/Logs/llamactl/<name>.log`. Serving the same name again replaces it.
+- **LaunchAgents need a logged-in user.** After a reboot nothing runs until that user logs in; with FileVault on, automatic login is unavailable.
 
 ## Authentication
 

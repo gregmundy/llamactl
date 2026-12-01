@@ -1,6 +1,6 @@
 # llamactl — User Manual
 
-**Version:** v1.8.0
+**Version:** v1.9.0
 **Date:** 2026-05-25
 **Audience:** Product manager sign-off + end users.
 
@@ -295,6 +295,24 @@ The detached path writes `~/Library/LaunchAgents/com.llamactl.<run-name>.plist`,
 - `--detach` — register as a launchd service and return.
 - `--draft <id>` — draft model id for speculative decoding (must be installed). See §9.
 - `--name <run-name>` — run name (default: model id). Lets you serve the same model multiple times in parallel at different recipes/ports. The plist, log file, and `stop`/`status` commands all key off this name.
+- `--host <addr>` — address to listen on (default: config `bind_host`, else `0.0.0.0`). Takes what `llama-server --host` takes: an IP, a hostname, or a comma-separated list such as `127.0.0.1,100.64.0.7`. A bind without loopback prints a warning, because `status` and the telemetry daemon reach the server through localhost.
+- `--ctx <tokens>` — context size, overriding the recipe's. The memory gate uses the same value. Above the model's trained context it is clamped with a warning.
+- `--reasoning on|off|auto` — thinking mode for reasoning-capable models, overriding the recipe's, without the `agent`/`thinking` recipes' pinned sampling. Server-wide; a client can still send `chat_template_kwargs` per request.
+- `--force` — bypass the memory gate (§15).
+- `-- <llama-server flags>` — everything after `--` is appended to llama-server's command line, last, so it wins over the recipe. See below.
+
+**Passthrough flags.** Use `--` for settings no recipe carries:
+
+```bash
+llamactl serve qwen3-8b --recipe agent --ctx 16384 --detach -- --cache-reuse 256 --parallel 2
+```
+
+- With `--detach` the full command line is written into the LaunchAgent, so the service restarts with the same flags.
+- A recipe flag repeated after `--` (in any spelling, e.g. `-ctk` for `--cache-type-k`) replaces the recipe's copy; the plist carries one value.
+- Flags llamactl sets itself and reads back from the plist are refused: `--model`/`-m`, `--host`, `--port`, `--ctx-size`/`-c`, `--api-key`, `--api-key-file`, `--model-draft`. The error names the llamactl flag or config key to use instead.
+- With an explicit `--parallel N`, llama-server gives each slot `ctx / N` tokens. Without it, the default 4 slots share one context.
+
+**llamavm pinning.** When `llama-server` resolves to a llamavm shim, `serve --detach` writes the concrete binary (`~/.llamavm/versions/<tag>/bin/llama-server`) into the LaunchAgent and prints the pinned tag. A shim re-picks its version every time it starts, which for a `KeepAlive` service would mean `llamavm use` silently changing the running build at the next restart. To move a service to a new build, `llamavm use <tag>` and serve it again. If the active llamavm version isn't installed, `serve --detach` fails with a message naming it instead of registering a service that can only crash-loop. Foreground `serve` still goes through the shim.
 
 **Run names (v1.5.0):** by default the run name equals the model id. Two parallel runs of the same model need distinct `--name` values. Example:
 
@@ -305,7 +323,7 @@ llamactl serve qwen2.5-7b-instruct --recipe agent        --detach --name qwen-ut
 
 Both run side-by-side, each with its own plist (`com.llamactl.qwen-rag.plist`, `com.llamactl.qwen-utils.plist`), its own log file (`~/Library/Logs/llamactl/qwen-rag.log`, etc.), and its own port. `stop qwen-rag` stops just that one.
 
-Re-serving the **same** name (the default single-instance flow, or explicitly with `--name`) atomically replaces the existing run: llamactl bootouts the old launchd job, waits for teardown to settle, and bootstraps the new one. v1.5.0 fixed a launchctl race where the bootstrap could occasionally exit-5 because bootout was still in-flight.
+Re-serving the **same** name (the default single-instance flow, or explicitly with `--name`) atomically replaces the existing run: llamactl bootouts the old launchd job, waits for teardown to settle, and bootstraps the new one. v1.5.0 fixed a launchctl race where the bootstrap could occasionally exit-5 because bootout was still in-flight. This also holds when the old job is registered but not running (its llama-server keeps exiting and launchd is between restarts); earlier versions failed there with `launchctl bootstrap: exit status 5`.
 
 Run names must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` — same shape model ids already use.
 
@@ -355,12 +373,13 @@ Memory comes from `ps -o rss=`. tok/s comes from parsing the last 256 KiB of the
 
 Inspect and update llamactl configuration. Three sub-commands.
 
-**Eight allowed keys:**
+**Allowed keys** (the telemetry keys are covered with the telemetry daemon):
 
 | Key | Type | Purpose |
 |---|---|---|
 | `llama_server_path` | path | Override discovery; absolute path to a `llama-server` binary |
-| `default_port` | int (1-65535) | Override the default 8080 for `serve` |
+| `default_port` | int (1-65535) | Default for `serve --port` (8080 when unset) |
+| `bind_host` | address | Default for `serve --host` (`0.0.0.0` when unset). IP, hostname, or comma-separated list |
 | `models_dir` | path | Override `~/.local/share/llama-models` |
 | `hf_token` | secret | Hugging Face API token for private repos |
 | `log_level` | enum | `debug` / `info` / `warn` / `error` |
@@ -925,6 +944,7 @@ The PRD called out the following as **out of scope** for v1. Re-elevation in lat
 | v1.7.0 | 2026-05-25 | Pre-flight memory + storage gates on `serve` and `add`; `fit` advisory warning when running state would block the recommendation. New `--force` flag on `serve` and `add`. Config keys `memory_reserve_gib` and `storage_headroom_gib`. |
 | v1.7.1 | 2026-05-25 | Hotfix: `fit` and `add` now skip `mtp-` (Multi-Token-Prediction) auxiliary GGUFs that ship alongside real weights in some repos. Pre-fix, `add --quant Q8_0` against such a repo silently installed a tiny draft instead of the real model. |
 | v1.8.0 | 2026-05-27 | New `xl-context` recipe (ctx 65 536, q8_0/q8_0 KV) for very long inputs on models actually trained for it (Qwen2.5, Llama-3.1, Gemma-4). Memory gate tier-split: the old single 32K–128K band (2.5×) was over-refusing at the low end and could under-refuse at the high end; replaced with `≤65536 → 2.0×` and `≤131072 → 3.0×`. `IdentifyFromArgv` updated so clamped long-context (q8_0 below 32K) still resolves correctly now that xl-context shares the same cache combo. |
+| v1.9.0 | 2026-11-30 | Always-on robustness. Fix: `llama-server --version` from llama.cpp v1.x (`version: 1.0.0-dev (build 1, commit …)`) is parsed; before, every `serve` failed at the version probe with a current llama.cpp. Fix: `serve --detach` over a registered-but-not-running service no longer dies with `bootstrap: exit status 5`; `status` shows such a service as `restarting (exit N)`. Fix: detached services are pinned to the concrete llamavm binary instead of the shim. Fix: MTP drafts under an `MTP/` directory are no longer taken for the Q8_0 weights. Fix: `default_port` is honored. New: `serve --host` / `bind_host`, `--ctx`, `--reasoning`, and `-- <llama-server flags>`. Memory gate sized from the model's GGUF header (real KV cache for the ctx and cache type) instead of a ctx-tier multiplier. |
 
 ---
 
@@ -936,6 +956,18 @@ llamactl ships pre-flight checks that refuse to start a model or download a file
 
 Triggered on `llamactl serve`. Sums the resident memory of all running serves plus an estimate of the new model's footprint, and refuses if the total would exceed `min(memsize − memory_reserve_gib, memsize × 0.85)`.
 
+**How the footprint is estimated.** llamactl reads the model's GGUF header and computes the KV cache llama-server will allocate for the requested context and cache type: per layer, cells × KV heads × head size × bytes per value, with sliding-window layers (Gemma) holding only their window. The estimate is
+
+```
+file size + KV cache + runtime overhead        runtime = max(512 MiB, 8% of file) + 512 MiB
+```
+
+These figures match llama-server's own `KV buffer size` log lines exactly for the models they were checked against (Gemma 4 12B, Qwen3 0.6B), and the total stays within 2% above llama-server's memory breakdown for Gemma 4 12B. A `q8_0` cache (the `long-context` recipe, or `-- -ctk q8_0 -ctv q8_0`) is charged about half of `f16`. `go run ./cmd/gguf-inspect <file.gguf>` prints the KV sizes llamactl computes.
+
+If the header can't be read or has no attention keys, the gate falls back to file size × a context tier (×1.5 to 8K, ×1.8 to 32K, ×2.0 to 64K, ×3.0 to 128K, ×3.5 above), which over-estimates on purpose.
+
+`fit` and the automatic quant choice in `add` use a separate, more conservative budget (GPU-addressable memory minus 6 GB), so on a small Mac they can call a quant too big that `serve` will run. Pass `--quant` to `add` in that case.
+
 Override with `--force`. The diagnostic still prints to stderr so you can see what you're choosing to ignore.
 
 Example refusal (24 GiB Mac, two models already running, large model at ctx=32K):
@@ -945,9 +977,9 @@ llamactl: serving qwen3.6-35b-a3b would exceed your memory budget.
 
   budget       18.0 GiB  (min of 24.0 − 6.0 GiB reserve, 24.0 × 0.85)
   in use        7.2 GiB  (gemma-4-e4b-it: 5.0 GiB, qwen3-1.7b: 2.2 GiB)
-  this model   37.8 GiB  (21.0 GiB × 1.8 at ctx=32768)
+  this model   25.6 GiB  (21.0 GiB file + 2.4 GiB KV cache at ctx=32768 + 2.2 GiB runtime)
   ─────────
-  total        45.0 GiB  → over by 27.0 GiB
+  total        32.8 GiB  → over by 14.8 GiB
 
 stop a running model with `llamactl stop <id>`, lower --ctx,
 or pass --force to override (you've been warned).

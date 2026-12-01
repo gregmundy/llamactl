@@ -240,7 +240,7 @@ func llamaServerVersionCheck(deps *Deps) doctorCheck {
 			if !v.AtLeast(MinLlamaServerBuild) {
 				return false, fmt.Sprintf("found b%d, minimum b%d", v.Build, MinLlamaServerBuild)
 			}
-			return true, fmt.Sprintf("b%d (%s)", v.Build, v.SHA)
+			return true, v.String()
 		},
 	}
 }

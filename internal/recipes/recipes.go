@@ -40,7 +40,16 @@ type Recipe struct {
 	// (Qwen3, DeepSeek-R1, future). The default empty string lets
 	// llama-server use its `auto` behavior.
 	Reasoning string
+
+	// Host is the bind address passed as --host. It isn't part of any
+	// named recipe: serve fills it in from --host / the bind_host config
+	// key. Empty means DefaultHost.
+	Host string
 }
+
+// DefaultHost binds every interface, so a Tailnet peer can reach the
+// endpoint with no extra setup. llama-server's own default is 127.0.0.1.
+const DefaultHost = "0.0.0.0"
 
 // Sampling carries the four request-default knobs the agent recipe pins.
 // All four fields are emitted together when Sampling != nil — partial
@@ -124,9 +133,14 @@ func FlagsFor(r Recipe, m models.Model, _ models.Quant, ggufPath string,
 		threads = 1
 	}
 
+	host := r.Host
+	if host == "" {
+		host = DefaultHost
+	}
+
 	args := []string{
 		"--model", ggufPath,
-		"--host", "0.0.0.0",
+		"--host", host,
 		"--port", fmt.Sprintf("%d", port),
 		"--ctx-size", fmt.Sprintf("%d", ctxSize),
 		"--n-gpu-layers", "999",
@@ -176,8 +190,8 @@ func FlagsFor(r Recipe, m models.Model, _ models.Quant, ggufPath string,
 // enough (or appears to be a llamavm-managed custom build using the
 // cmake counter, which we assume is modern).
 func shouldAddFlashAttn(v server.Version) bool {
-	if v.Build < 100 {
+	if v.Semver == "" && v.Build < 100 {
 		return true
 	}
-	return v.Build >= MinFlashAttnBuild
+	return v.AtLeast(MinFlashAttnBuild)
 }

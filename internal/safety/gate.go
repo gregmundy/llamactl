@@ -60,10 +60,15 @@ func decide(force bool, reason, suggestion string) Decision {
 
 // ServeRequest is the input to CheckServe.
 type ServeRequest struct {
-	ModelID      string
-	FileSize     int64
-	Arch         models.Arch // currently unused by LoadEstimate; plumbed for future per-arch tuning
-	Ctx          int
+	ModelID  string
+	FileSize int64
+	Arch     models.Arch // currently unused by LoadEstimate; plumbed for future per-arch tuning
+	Ctx      int
+	// KVBytes is the KV-cache size computed from the model's GGUF header
+	// for this ctx and cache type (gguf.KVLayout.Bytes). When > 0 the
+	// estimate is file + KV + runtime overhead; when 0 (header unreadable
+	// or lacking attention geometry) the coarse ctx-tier multiplier is used.
+	KVBytes      int64
 	Memsize      int64 // physical RAM bytes
 	ReserveBytes int64 // OS reserve; pass DefaultReserveBytes for the default
 	Force        bool
@@ -76,6 +81,9 @@ type ServeRequest struct {
 func CheckServe(ctx context.Context, p RunningSetProbe, req ServeRequest) Decision {
 	budget := MemoryBudget(req.Memsize, req.ReserveBytes)
 	est := LoadEstimate(req.FileSize, req.Arch, req.Ctx)
+	if req.KVBytes > 0 {
+		est = LoadEstimateWithKV(req.FileSize, req.KVBytes)
+	}
 
 	runs, err := p.List(ctx)
 	if err != nil {
@@ -92,7 +100,7 @@ func CheckServe(ctx context.Context, p RunningSetProbe, req ServeRequest) Decisi
 		return Decision{Allow: true}
 	}
 
-	reason := formatServeReason(req.ModelID, budget, used, est, req.Memsize, req.ReserveBytes, req.Ctx, req.FileSize, runs)
+	reason := formatServeReason(req.ModelID, budget, used, est, req.Memsize, req.ReserveBytes, req.Ctx, req.FileSize, req.KVBytes, runs)
 	var suggestion string
 	if len(runs) == 0 {
 		suggestion = "try a smaller quant (`llamactl fit " + req.ModelID + "`), lower --ctx,\nor pass --force."

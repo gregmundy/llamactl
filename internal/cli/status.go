@@ -35,6 +35,7 @@ type statusRow struct {
 	ModelID       string  `json:"model_id"`
 	Port          int     `json:"port"`
 	State         string  `json:"state"`
+	LastExitCode  int     `json:"last_exit_code,omitempty"`
 	PID           int     `json:"pid,omitempty"`
 	MemoryBytes   int64   `json:"memory_bytes,omitempty"`
 	UptimeSeconds int64   `json:"uptime_seconds,omitempty"`
@@ -69,9 +70,16 @@ func runStatus(ctx context.Context, d *Deps, asJSON bool) error {
 
 		row := statusRow{Name: name, ModelID: modelID, Port: port}
 		info, _ := d.LaunchdService.Print(ctx, svc.Label)
-		if info.PID == 0 {
+		switch {
+		case info.PID == 0 && info.Loaded:
+			// Registered with launchd but no process: KeepAlive is
+			// relaunching a llama-server that keeps exiting (bad flag,
+			// missing model or binary, port taken). The log has the reason.
+			row.State = "restarting"
+			row.LastExitCode = info.LastExit
+		case info.PID == 0:
 			row.State = "stopped"
-		} else {
+		default:
 			row.State = "running"
 			row.PID = info.PID
 			if rss, err := d.ProcInspector.RSS(info.PID); err == nil {
@@ -122,8 +130,12 @@ func runStatus(ctx context.Context, d *Deps, asJSON bool) error {
 			// plist from an older llamactl version or a manually-edited file.
 			modelDisplay = "—"
 		}
+		state := r.State
+		if r.State == "restarting" {
+			state = fmt.Sprintf("restarting (exit %d)", r.LastExitCode)
+		}
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
-			r.Name, modelDisplay, r.Port, r.State, mem, upStr, toks, ep)
+			r.Name, modelDisplay, r.Port, state, mem, upStr, toks, ep)
 	}
 	return tw.Flush()
 }

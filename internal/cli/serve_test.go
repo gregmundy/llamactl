@@ -5,11 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gregmundy/llamactl/internal/config"
+	"github.com/gregmundy/llamactl/internal/gguftest"
 	"github.com/gregmundy/llamactl/internal/hardware"
 	"github.com/gregmundy/llamactl/internal/launchd"
 	"github.com/gregmundy/llamactl/internal/models"
@@ -89,7 +91,7 @@ func TestRunServeDetachedHonorsCtxCancel(t *testing.T) {
 	start := time.Now()
 	err := runServeDetached(ctx, d, "qwen2.5-7b-instruct",
 		"/opt/homebrew/bin/llama-server", []string{"--port", "8080"},
-		8080, "balanced")
+		"http://localhost:8080", "balanced")
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -450,7 +452,7 @@ func TestRunServeDetachedSleepSeam(t *testing.T) {
 			"qwen2.5-7b-instruct",
 			"/opt/homebrew/bin/llama-server",
 			[]string{"--port", "8080"},
-			8080, "balanced")
+			"http://localhost:8080", "balanced")
 		done <- err
 	}()
 
@@ -865,5 +867,540 @@ func TestServe_MemoryGate_AllowsWhenFits(t *testing.T) {
 	_, _, gotErr := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach")
 	if gotErr != nil {
 		t.Fatalf("expected gate to pass on large-RAM host; got: %v", gotErr)
+	}
+}
+
+// A KeepAlive service whose llama-server keeps exiting is registered with
+// launchd but has no PID between restarts. `launchctl bootstrap` on a
+// registered label fails with exit 5, so re-serving must bootout first
+// even though nothing is running. Pre-fix, bootout only happened when
+// PID != 0 and the re-serve died with "launchctl bootstrap: exit 5".
+func TestServeDetachedBootsOutLoadedButNotRunningService(t *testing.T) {
+	d, ld, _ := makeServeDeps(t)
+	label := "com.llamactl.qwen2.5-7b-instruct"
+	ld.Services[label] = launchd.ServiceInfo{
+		Label: label, Loaded: true, PID: 0, State: "spawn scheduled", LastExit: 1,
+	}
+
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach"); err != nil {
+		t.Fatalf("re-serve over a crash-looping service: %v", err)
+	}
+	if len(ld.Booted) != 1 || ld.Booted[0] != label {
+		t.Errorf("Booted = %v, want [%s]", ld.Booted, label)
+	}
+}
+
+func TestStatusReportsCrashLoopingService(t *testing.T) {
+	d, ld, _ := makeServeDeps(t)
+	label := "com.llamactl.qwen2.5-7b-instruct"
+	plist := filepath.Join(d.LaunchAgentsDir, label+".plist")
+	ld.ListResult = []launchd.ServiceInfo{{Label: label, PlistPath: plist}}
+	ld.Services[label] = launchd.ServiceInfo{
+		Label: label, Loaded: true, PID: 0, State: "spawn scheduled", LastExit: 1,
+	}
+	stdout, _, err := runRoot(t, d, "status")
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if !strings.Contains(stdout, "restarting") {
+		t.Errorf("status should say the service is restarting (launchd keeps relaunching it), got:\n%s", stdout)
+	}
+}
+
+// --- bind host, ctx / reasoning overrides, passthrough args ---
+
+// servedArgv runs `serve … --detach` and returns the ProgramArguments
+// llamactl wrote into the plist (without the llama-server path).
+func servedArgv(t *testing.T, d *Deps, args ...string) []string {
+	t.Helper()
+	if _, _, err := runRoot(t, d, args...); err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	return plistArgv(t, d, "qwen2.5-7b-instruct")
+}
+
+func plistArgv(t *testing.T, d *Deps, name string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(d.LaunchAgentsDir, "com.llamactl."+name+".plist"))
+	if err != nil {
+		t.Fatalf("read plist: %v", err)
+	}
+	body := string(data)
+	start := strings.Index(body, "<array>")
+	end := strings.Index(body, "</array>")
+	if start < 0 || end < 0 {
+		t.Fatalf("no ProgramArguments array in plist:\n%s", body)
+	}
+	var argv []string
+	for _, line := range strings.Split(body[start:end], "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "<string>") && strings.HasSuffix(line, "</string>") {
+			argv = append(argv, strings.TrimSuffix(strings.TrimPrefix(line, "<string>"), "</string>"))
+		}
+	}
+	if len(argv) == 0 {
+		t.Fatalf("empty ProgramArguments in plist:\n%s", body)
+	}
+	return argv[1:]
+}
+
+func flagValue(argv []string, name string) (string, bool) {
+	for i, a := range argv {
+		if a == name && i+1 < len(argv) {
+			return argv[i+1], true
+		}
+	}
+	return "", false
+}
+
+func flagCount(argv []string, name string) int {
+	n := 0
+	for _, a := range argv {
+		if a == name {
+			n++
+		}
+	}
+	return n
+}
+
+func TestServeHostDefaultsToAllInterfaces(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	argv := servedArgv(t, d, "serve", "qwen2.5-7b-instruct", "--detach")
+	if v, _ := flagValue(argv, "--host"); v != "0.0.0.0" {
+		t.Errorf("--host = %q, want 0.0.0.0", v)
+	}
+}
+
+func TestServeHostFlag(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	argv := servedArgv(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--host", "127.0.0.1")
+	if v, _ := flagValue(argv, "--host"); v != "127.0.0.1" {
+		t.Errorf("--host = %q, want 127.0.0.1", v)
+	}
+}
+
+func TestServeHostFromConfig(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	d.Config = &config.Config{BindHost: "127.0.0.1"}
+	argv := servedArgv(t, d, "serve", "qwen2.5-7b-instruct", "--detach")
+	if v, _ := flagValue(argv, "--host"); v != "127.0.0.1" {
+		t.Errorf("--host = %q, want 127.0.0.1 from bind_host", v)
+	}
+}
+
+func TestServeHostFlagBeatsConfig(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	d.Config = &config.Config{BindHost: "127.0.0.1"}
+	argv := servedArgv(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--host", "127.0.0.1,100.64.0.7")
+	if v, _ := flagValue(argv, "--host"); v != "127.0.0.1,100.64.0.7" {
+		t.Errorf("--host = %q, want the flag value", v)
+	}
+}
+
+func TestServeRejectsInvalidHost(t *testing.T) {
+	for _, host := range []string{"not a host", "127.0.0.1,", "http://127.0.0.1", "-1"} {
+		t.Run(host, func(t *testing.T) {
+			d, _, _ := makeServeDeps(t)
+			_, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--host", host)
+			if !errors.Is(err, ErrUserError) {
+				t.Errorf("--host %q: err = %v, want ErrUserError", host, err)
+			}
+		})
+	}
+}
+
+// A bind that leaves out loopback still serves, but `status` and the
+// telemetry sidecar reach llama-server through localhost, so say so.
+func TestServeWarnsWhenBindExcludesLoopback(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	_, stderr, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--host", "100.64.0.7")
+	if err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if !strings.Contains(stderr, "127.0.0.1") {
+		t.Errorf("expected a warning that the bind excludes loopback, got stderr:\n%s", stderr)
+	}
+}
+
+// default_port has been a documented config key since v1.3.0 but serve
+// never read it.
+func TestServeUsesDefaultPortFromConfig(t *testing.T) {
+	d, _, alloc := makeServeDeps(t)
+	d.Config = &config.Config{DefaultPort: 9090}
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach"); err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if len(alloc.Allocated) != 1 || alloc.Allocated[0] != 9090 {
+		t.Errorf("port allocator asked for %v, want [9090] from default_port", alloc.Allocated)
+	}
+}
+
+func TestServePortFlagBeatsDefaultPort(t *testing.T) {
+	d, _, alloc := makeServeDeps(t)
+	d.Config = &config.Config{DefaultPort: 9090}
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--port", "8123"); err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if len(alloc.Allocated) != 1 || alloc.Allocated[0] != 8123 {
+		t.Errorf("port allocator asked for %v, want [8123]", alloc.Allocated)
+	}
+}
+
+func TestServeCtxFlagOverridesRecipe(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	argv := servedArgv(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--recipe", "agent", "--ctx", "16384")
+	if v, _ := flagValue(argv, "--ctx-size"); v != "16384" {
+		t.Errorf("--ctx-size = %q, want 16384", v)
+	}
+	// The rest of the agent recipe is untouched.
+	if v, _ := flagValue(argv, "--temp"); v != "0" {
+		t.Errorf("--temp = %q, want 0 (agent recipe)", v)
+	}
+}
+
+func TestServeRejectsNonPositiveCtx(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	_, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--ctx", "-5")
+	if !errors.Is(err, ErrUserError) {
+		t.Errorf("err = %v, want ErrUserError", err)
+	}
+}
+
+// The memory gate must judge the context llama-server will actually get.
+// 8 GiB host → 2 GiB budget. A 1.2 GiB file passes at the chat recipe's
+// 8K (×1.5 = 1.8 GiB) and must be refused at --ctx 16384 (×1.8 = 2.16).
+func TestServeCtxFlagFeedsMemoryGate(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	d.HardwareDetector = fakeHardwareDetector{Info: hardware.Info{RAMBytes: 8 * (1 << 30)}}
+	meta, _ := d.ModelStore.Get(context.Background(), "qwen2.5-7b-instruct")
+	f, err := os.Create(meta.GGUFPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(12 << 30 / 10); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach"); err != nil {
+		t.Fatalf("baseline serve at recipe ctx should pass the gate: %v", err)
+	}
+	_, _, err = runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--ctx", "16384")
+	if err == nil || !strings.Contains(err.Error(), "would exceed your memory budget") {
+		t.Errorf("--ctx 16384 should be refused by the memory gate, got: %v", err)
+	}
+}
+
+// A --ctx above the model's trained context is clamped (as recipe values
+// always were); with an explicit flag the user should be told.
+func TestServeCtxFlagAboveModelMaxWarns(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	maxCtx := models.PreferredIDs["qwen2.5-7b-instruct"].MaxCtx
+	if maxCtx <= 0 {
+		t.Skip("qwen2.5-7b-instruct has no MaxCtx in PreferredIDs")
+	}
+	_, stderr, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--ctx", strconv.Itoa(maxCtx*2))
+	if err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if v, _ := flagValue(plistArgv(t, d, "qwen2.5-7b-instruct"), "--ctx-size"); v != strconv.Itoa(maxCtx) {
+		t.Errorf("--ctx-size = %q, want it clamped to %d", v, maxCtx)
+	}
+	if !strings.Contains(stderr, strconv.Itoa(maxCtx)) || !strings.Contains(stderr, "--ctx") {
+		t.Errorf("expected a clamp warning naming --ctx and %d, got stderr:\n%s", maxCtx, stderr)
+	}
+}
+
+func TestServeReasoningFlagOverridesRecipe(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	argv := servedArgv(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--recipe", "chat", "--reasoning", "off")
+	if v, _ := flagValue(argv, "--reasoning"); v != "off" {
+		t.Errorf("--reasoning = %q, want off", v)
+	}
+	if flagCount(argv, "--temp") != 0 {
+		t.Errorf("chat recipe must not pin sampling just because reasoning was overridden: %v", argv)
+	}
+}
+
+func TestServeReasoningFlagOverridesAgentRecipe(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	argv := servedArgv(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--recipe", "agent", "--reasoning", "on")
+	if v, _ := flagValue(argv, "--reasoning"); v != "on" || flagCount(argv, "--reasoning") != 1 {
+		t.Errorf("want exactly one --reasoning on, got %v", argv)
+	}
+}
+
+func TestServeRejectsInvalidReasoning(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	_, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--reasoning", "maybe")
+	if !errors.Is(err, ErrUserError) {
+		t.Errorf("err = %v, want ErrUserError", err)
+	}
+}
+
+func TestServePassthroughArgsAppendedLast(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	d.Config = &config.Config{APIKey: "sk-test"}
+	argv := servedArgv(t, d, "serve", "qwen2.5-7b-instruct", "--detach",
+		"--", "--cache-reuse", "256", "--parallel", "2")
+	want := []string{"--cache-reuse", "256", "--parallel", "2"}
+	if len(argv) < len(want) {
+		t.Fatalf("argv too short: %v", argv)
+	}
+	tail := argv[len(argv)-len(want):]
+	for i := range want {
+		if tail[i] != want[i] {
+			t.Fatalf("argv tail = %v, want %v (passthrough args go last so they win)", tail, want)
+		}
+	}
+	// llamactl's own flags are still there.
+	if _, ok := flagValue(argv, "--model"); !ok {
+		t.Errorf("--model missing: %v", argv)
+	}
+	if v, _ := flagValue(argv, "--api-key"); v != "sk-test" {
+		t.Errorf("--api-key = %q, want sk-test", v)
+	}
+}
+
+// A passthrough flag that the recipe also emits replaces the recipe's
+// copy, so the plist never carries two conflicting values.
+func TestServePassthroughReplacesRecipeFlag(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	argv := servedArgv(t, d, "serve", "qwen2.5-7b-instruct", "--detach",
+		"--", "--cache-type-k", "q8_0", "--threads", "4")
+	if n := flagCount(argv, "--cache-type-k"); n != 1 {
+		t.Errorf("--cache-type-k appears %d times, want 1: %v", n, argv)
+	}
+	if v, _ := flagValue(argv, "--cache-type-k"); v != "q8_0" {
+		t.Errorf("--cache-type-k = %q, want q8_0", v)
+	}
+	if n := flagCount(argv, "--threads"); n != 1 {
+		t.Errorf("--threads appears %d times, want 1: %v", n, argv)
+	}
+	if v, _ := flagValue(argv, "--threads"); v != "4" {
+		t.Errorf("--threads = %q, want 4", v)
+	}
+}
+
+// Flags llamactl manages (and reads back out of the plist for status,
+// doctor and port allocation) can't be smuggled past it.
+func TestServePassthroughRejectsOwnedFlags(t *testing.T) {
+	cases := []struct {
+		args []string
+		hint string
+	}{
+		{[]string{"--port", "9999"}, "--port"},
+		{[]string{"--host", "0.0.0.0"}, "--host"},
+		{[]string{"--model", "/x.gguf"}, "model"},
+		{[]string{"-m", "/x.gguf"}, "model"},
+		{[]string{"--ctx-size", "4096"}, "--ctx"},
+		{[]string{"-c", "4096"}, "--ctx"},
+		{[]string{"--api-key", "sk"}, "api_key"},
+		{[]string{"--api-key-file", "/k"}, "api_key"},
+		{[]string{"--model-draft", "/d.gguf"}, "--draft"},
+		{[]string{"--port=9999"}, "--port"},
+	}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			d, ld, _ := makeServeDeps(t)
+			args := append([]string{"serve", "qwen2.5-7b-instruct", "--detach", "--"}, tc.args...)
+			_, _, err := runRoot(t, d, args...)
+			if !errors.Is(err, ErrUserError) {
+				t.Fatalf("err = %v, want ErrUserError", err)
+			}
+			if !strings.Contains(err.Error(), tc.hint) {
+				t.Errorf("error should point at %q, got: %v", tc.hint, err)
+			}
+			if len(ld.Loaded) != 0 {
+				t.Errorf("service must not be loaded when passthrough args are rejected")
+			}
+		})
+	}
+}
+
+func TestServeRequiresExactlyOneModelBeforeDash(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	if _, _, err := runRoot(t, d, "serve", "--detach", "--", "--parallel", "2"); err == nil {
+		t.Errorf("serve with no model id before -- should fail")
+	}
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "extra", "--detach"); err == nil {
+		t.Errorf("serve with two positionals and no -- should fail")
+	}
+}
+
+// --- llamavm shim pinning ---
+
+// useLlamavmShim points the serve deps at a llamavm shim inside a fake
+// home whose active version is `active`, with `installed` tags present.
+func useLlamavmShim(t *testing.T, d *Deps, active string, installed ...string) (home string) {
+	t.Helper()
+	home = t.TempDir()
+	root := filepath.Join(home, ".llamavm")
+	write := func(path, body string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shim := filepath.Join(root, "shims", "llama-server")
+	write(shim, "shim")
+	for _, tag := range installed {
+		write(filepath.Join(root, "versions", tag, "bin", "llama-server"), "real")
+	}
+	write(filepath.Join(root, "current"), active+"\n")
+	d.ServerResolver = fakeResolverPhase3{Path: shim}
+	d.UserHomeDir = func() (string, error) { return home, nil }
+	return home
+}
+
+func plistProgram(t *testing.T, d *Deps, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(d.LaunchAgentsDir, "com.llamactl."+name+".plist"))
+	if err != nil {
+		t.Fatalf("read plist: %v", err)
+	}
+	body := string(data)
+	start := strings.Index(body, "<array>")
+	body = body[start:]
+	open := strings.Index(body, "<string>")
+	end := strings.Index(body, "</string>")
+	return body[open+len("<string>") : end]
+}
+
+// A detached service must not run through the llamavm shim: the shim
+// re-reads ~/.llamavm/current on every launchd restart, so `llamavm use`
+// would silently change a running service's llama.cpp version.
+func TestServeDetachedPinsLlamavmShimToConcreteBinary(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	home := useLlamavmShim(t, d, "v1.0.0", "v1.0.0")
+
+	stdout, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach")
+	if err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	want := filepath.Join(home, ".llamavm", "versions", "v1.0.0", "bin", "llama-server")
+	if got := plistProgram(t, d, "qwen2.5-7b-instruct"); got != want {
+		t.Errorf("plist program = %q, want the concrete binary %q", got, want)
+	}
+	if !strings.Contains(stdout, "v1.0.0") {
+		t.Errorf("serve should say which llamavm version it pinned, got:\n%s", stdout)
+	}
+}
+
+func TestServeDetachedRefusesDanglingLlamavmVersion(t *testing.T) {
+	d, ld, _ := makeServeDeps(t)
+	useLlamavmShim(t, d, "b9222", "v1.0.0")
+
+	_, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach")
+	if !errors.Is(err, ErrUserError) {
+		t.Fatalf("err = %v, want ErrUserError", err)
+	}
+	if !strings.Contains(err.Error(), "b9222") || !strings.Contains(err.Error(), "llamavm") {
+		t.Errorf("error should name the missing version and llamavm: %v", err)
+	}
+	if len(ld.Loaded) != 0 {
+		t.Errorf("no service may be loaded when the llama-server binary is missing")
+	}
+}
+
+func TestServeDetachedLeavesNonShimPathAlone(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach"); err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if got := plistProgram(t, d, "qwen2.5-7b-instruct"); got != "/opt/homebrew/bin/llama-server" {
+		t.Errorf("plist program = %q, want the resolved path unchanged", got)
+	}
+}
+
+// --- memory gate sized from the model's GGUF header ---
+
+// writeModelGGUF replaces the test model's file with a real GGUF header
+// describing a dense transformer (layers × 8 KV heads × 128 dims), then
+// extends it sparsely to sizeBytes so os.Stat reports a realistic size.
+func writeModelGGUF(t *testing.T, d *Deps, layers uint32, sizeBytes int64) {
+	t.Helper()
+	meta, _ := d.ModelStore.Get(context.Background(), "qwen2.5-7b-instruct")
+	u32 := func(k string, v uint32) gguftest.KV { return gguftest.KV{Key: k, Type: gguftest.TypeU32, Value: v} }
+	body := gguftest.Build(t, 3,
+		gguftest.KV{Key: "general.architecture", Type: gguftest.TypeString, Value: "qwen2"},
+		u32("qwen2.block_count", layers),
+		u32("qwen2.embedding_length", 4096),
+		u32("qwen2.attention.head_count", 32),
+		u32("qwen2.attention.head_count_kv", 8),
+	)
+	if err := os.MkdirAll(filepath.Dir(meta.GGUFPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(meta.GGUFPath, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(meta.GGUFPath, sizeBytes); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The Mac mini case: 16 GiB host (10 GiB budget), a 6.6 GiB model, ctx
+// 16384. The ctx-tier estimate (×1.8 = 11.9 GiB) refused it. Sized from
+// the header — 28 layers → 1.75 GiB of f16 KV — it needs about 9.4 GiB.
+func TestServe_MemoryGate_UsesHeaderGeometry(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	d.HardwareDetector = fakeHardwareDetector{Info: hardware.Info{RAMBytes: 16 * (1 << 30)}}
+	writeModelGGUF(t, d, 28, 7_121_861_440)
+
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--ctx", "16384"); err != nil {
+		t.Fatalf("a 6.6 GiB model with 1.75 GiB of KV fits a 10 GiB budget; got: %v", err)
+	}
+}
+
+// The KV cache type is part of the estimate: at ctx 32768 the same model
+// needs 3.5 GiB of f16 KV (over budget) but 1.86 GiB at q8_0 (fits).
+func TestServe_MemoryGate_HonorsCacheType(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	d.HardwareDetector = fakeHardwareDetector{Info: hardware.Info{RAMBytes: 16 * (1 << 30)}}
+	writeModelGGUF(t, d, 28, 7_121_861_440)
+
+	_, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--ctx", "32768")
+	if err == nil || !strings.Contains(err.Error(), "KV cache") {
+		t.Fatalf("chat recipe (f16 KV) at ctx 32768 should be refused with a KV breakdown, got: %v", err)
+	}
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--ctx", "32768",
+		"--", "-ctk", "q8_0", "-ctv", "q8_0"); err != nil {
+		t.Errorf("the same serve with a q8_0 KV cache fits; got: %v", err)
+	}
+	// long-context carries q8_0 in the recipe itself.
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--recipe", "long-context"); err != nil {
+		t.Errorf("long-context (q8_0 KV, ctx 32768) fits; got: %v", err)
+	}
+}
+
+func TestPassthroughValue(t *testing.T) {
+	extra := []string{"--cache-reuse", "256", "-ctk", "q8_0", "--parallel=2", "--mlock"}
+	for _, tc := range []struct {
+		spellings []string
+		want      string
+		ok        bool
+	}{
+		{[]string{"--cache-type-k", "-ctk"}, "q8_0", true},
+		{[]string{"--parallel", "-np"}, "2", true},
+		{[]string{"--cache-type-v", "-ctv"}, "", false},
+		{[]string{"--mlock"}, "", false}, // present but has no value
+	} {
+		got, ok := passthroughValue(extra, tc.spellings...)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("passthroughValue(%v) = %q, %v; want %q, %v", tc.spellings, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+// llama.cpp v1.x reports a semver; a release whose build counter happens
+// to be absent (0) must not be refused as "below minimum build".
+func TestServeAcceptsSemverLlamaServer(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	d.ServerProber = fakeProberPhase3{Version: server.Version{Semver: "1.2.3", SHA: "a1b2c3d"}}
+	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach"); err != nil {
+		t.Fatalf("serve with a semver llama-server: %v", err)
 	}
 }

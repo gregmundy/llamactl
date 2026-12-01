@@ -20,6 +20,11 @@ type Config struct {
 	LogLevel        string `yaml:"log_level"`
 	APIKey          string `yaml:"api_key"`
 
+	// BindHost is the address llama-server listens on for `serve`
+	// (llama-server's --host: an IP, "localhost", or a comma-separated
+	// list). Empty means 0.0.0.0. The --host flag on serve overrides it.
+	BindHost string `yaml:"bind_host,omitempty"`
+
 	// Telemetry sidecar (llamactl-telemetryd) configuration. Defaults
 	// applied at use time when zero: port=18080, host=0.0.0.0,
 	// interval=2s. Interval is stored as a string so YAML stays
