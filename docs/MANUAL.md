@@ -1,6 +1,6 @@
 # llamactl — User Manual
 
-**Version:** v1.8.0
+**Version:** v1.9.0
 **Date:** 2026-05-25
 **Audience:** Product manager sign-off + end users.
 
@@ -944,7 +944,7 @@ The PRD called out the following as **out of scope** for v1. Re-elevation in lat
 | v1.7.0 | 2026-05-25 | Pre-flight memory + storage gates on `serve` and `add`; `fit` advisory warning when running state would block the recommendation. New `--force` flag on `serve` and `add`. Config keys `memory_reserve_gib` and `storage_headroom_gib`. |
 | v1.7.1 | 2026-05-25 | Hotfix: `fit` and `add` now skip `mtp-` (Multi-Token-Prediction) auxiliary GGUFs that ship alongside real weights in some repos. Pre-fix, `add --quant Q8_0` against such a repo silently installed a tiny draft instead of the real model. |
 | v1.8.0 | 2026-05-27 | New `xl-context` recipe (ctx 65 536, q8_0/q8_0 KV) for very long inputs on models actually trained for it (Qwen2.5, Llama-3.1, Gemma-4). Memory gate tier-split: the old single 32K–128K band (2.5×) was over-refusing at the low end and could under-refuse at the high end; replaced with `≤65536 → 2.0×` and `≤131072 → 3.0×`. `IdentifyFromArgv` updated so clamped long-context (q8_0 below 32K) still resolves correctly now that xl-context shares the same cache combo. |
-| Unreleased | — | Always-on robustness. Fix: `llama-server --version` from llama.cpp v1.x (`version: 1.0.0-dev (build 1, commit …)`) is parsed; before, every `serve` failed at the version probe with a current llama.cpp. Fix: `serve --detach` over a registered-but-not-running service no longer dies with `bootstrap: exit status 5`; `status` shows such a service as `restarting (exit N)`. Fix: detached services are pinned to the concrete llamavm binary instead of the shim. Fix: MTP drafts under an `MTP/` directory are no longer taken for the Q8_0 weights. Fix: `default_port` is honored. New: `serve --host` / `bind_host`, `--ctx`, `--reasoning`, and `-- <llama-server flags>`. Memory gate sized from the model's GGUF header (real KV cache for the ctx and cache type) instead of a ctx-tier multiplier. |
+| v1.9.0 | 2026-11-30 | Always-on robustness. Fix: `llama-server --version` from llama.cpp v1.x (`version: 1.0.0-dev (build 1, commit …)`) is parsed; before, every `serve` failed at the version probe with a current llama.cpp. Fix: `serve --detach` over a registered-but-not-running service no longer dies with `bootstrap: exit status 5`; `status` shows such a service as `restarting (exit N)`. Fix: detached services are pinned to the concrete llamavm binary instead of the shim. Fix: MTP drafts under an `MTP/` directory are no longer taken for the Q8_0 weights. Fix: `default_port` is honored. New: `serve --host` / `bind_host`, `--ctx`, `--reasoning`, and `-- <llama-server flags>`. Memory gate sized from the model's GGUF header (real KV cache for the ctx and cache type) instead of a ctx-tier multiplier. |
 
 ---
 
