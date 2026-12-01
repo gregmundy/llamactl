@@ -115,7 +115,7 @@ brew update && time brew upgrade llamactl
 gh run list --workflow=CI --limit 3
 ```
 
-CI uses `actions/checkout@v5`, `actions/setup-go@v6`, `goreleaser/goreleaser-action@v7` (Node 24). Don't downgrade.
+CI uses `actions/checkout@v5`, `actions/setup-go@v6`, `goreleaser/goreleaser-action@v7` (Node 24). Don't downgrade. Both workflows run on `macos-26`; GitHub retires old macOS runner labels, and a retired label cancels the run in about a second with "configuration is not supported" (this is why v1.9.0 was tagged but never published).
 
 **Local `gofmt -l .` is the source of truth — read its output carefully.** Go 1.26's gofmt is stricter than 1.21's on doc comments (indented lines need blank-line padding to render as code blocks in godoc). A non-empty output line means *that file* needs `gofmt -w`. CI fails fast on this; don't push past it.
 
