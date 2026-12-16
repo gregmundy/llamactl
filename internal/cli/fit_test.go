@@ -675,3 +675,44 @@ func TestFit_SkipsAuxiliaryMTPFile(t *testing.T) {
 		t.Errorf("auxiliary mtp draft slipped into the fit output:\n%s", s)
 	}
 }
+
+func TestFitInvalidContext(t *testing.T) {
+	for _, v := range []string{"0", "-1"} {
+		d := buildFitTestDeps(t, nil, nil, hardware.Info{RAMBytes: 24 << 30})
+		if _, _, err := runRoot(t, d, "fit", "model", "--ctx", v); !errors.Is(err, ErrUserError) {
+			t.Errorf("--ctx %s: %v", v, err)
+		}
+	}
+}
+
+func TestFitContextEstimate(t *testing.T) {
+	m := models.PreferredIDs["qwen2.5-7b-instruct"]
+	for _, tc := range []struct {
+		repo, request, note string
+		kv                  float64
+	}{
+		{m.HFRepo, "65536", "catalog", models.KVCacheGB(m.Arch, m.ParamsB, 32768)},
+		{m.HFRepo, "2048", "2048", models.KVCacheGB(m.Arch, m.ParamsB, 2048)},
+		{"other/7B-GGUF", "65536", "unknown", 1},
+	} {
+		hw := hardware.Info{RAMBytes: 48 << 30}
+		d := buildFitTestDeps(t, []hf.SearchHit{{ID: tc.repo}}, map[string]hf.Repo{tc.repo: {Siblings: []hf.File{{RFilename: "Q4_K_M.gguf", LFS: &hf.LFSInfo{Size: 4e9}}}}}, hw)
+		// Leave 7.2 GB for this catalog model: 32K fits exactly, 64K would warn.
+		if tc.repo == m.HFRepo {
+			budget := safety.MemoryBudget(int64(hw.RAMBytes), safety.DefaultReserveBytes)
+			d.RunningSetProbe = &fakeRunningSetProbe{runs: []safety.Run{{RSS: budget - 7_200_000_000}}}
+		}
+		out, stderr, err := runRoot(t, d, "fit", "query", "--ctx", tc.request, "--json")
+		if strings.Contains(stderr, "would NOT start") {
+			t.Errorf("advisory used uncapped context: %s", stderr)
+		}
+		var rows []fitRow
+		if err != nil || json.Unmarshal([]byte(out), &rows) != nil || len(rows) != 1 {
+			t.Fatalf("%v %s", err, out)
+		}
+		want := models.GpuAddressableGB(hw) - models.OSOverheadGB - models.HeadroomGB - (4 + tc.kv)
+		if rows[0].FreeGB != want || !strings.Contains(rows[0].Note, "estimate") || !strings.Contains(rows[0].Note, tc.note) {
+			t.Errorf("want free %v and %s estimate: %s", want, tc.note, out)
+		}
+	}
+}

@@ -27,7 +27,7 @@ type Header struct {
 	TensorCount   uint64
 	Architecture  string // general.architecture
 	ParamsCount   uint64 // general.parameter_count
-	ContextLength uint64 // <Architecture>.context_length; 0 if absent
+	ContextLength uint64 // trained tokens (1..2^24), 0 if unknown
 	BlockCount    int    // <arch>.block_count; 0 if absent
 
 	// KV is the attention geometry that sizes the KV cache; its Layers
@@ -165,11 +165,13 @@ func parseHeader(r io.Reader) (Header, error) {
 			if kv.key != wantKey {
 				continue
 			}
-			switch v := kv.value.(type) {
-			case uint64:
-				h.ContextLength = v
-			case uint32:
-				h.ContextLength = uint64(v)
+			// Reject bools (toInt64 also handles flag arrays). Unsigned
+			// values beyond MaxInt64 convert to negative and fail the range check.
+			const maxTrainedContext = 1 << 24
+			if _, flag := kv.value.(bool); !flag {
+				if n := toInt64(kv.value); n > 0 && n <= maxTrainedContext {
+					h.ContextLength = uint64(n)
+				}
 			}
 			break
 		}

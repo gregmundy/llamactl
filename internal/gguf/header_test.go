@@ -344,3 +344,25 @@ func TestReadHeaderWithTensorsTruncatedDescriptor(t *testing.T) {
 		t.Errorf("ParamsCount=%d, want 0 on truncation", h.ParamsCount)
 	}
 }
+
+func TestTrainedContext(t *testing.T) {
+	for _, tc := range []struct {
+		kind  uint32
+		value any
+		want  uint64
+	}{
+		{typeU8, uint8(128), 128}, {typeI8, int8(64), 64}, {typeU16, uint16(8192), 8192}, {typeI16, int16(512), 512},
+		{typeI32, int32(2048), 2048}, {typeI64, int64(4096), 4096}, {typeU32, uint32(1 << 24), 1 << 24},
+		{typeI64, int64(-1), 0}, {typeU64, ^uint64(0), 0}, {typeU32, uint32(1<<24 + 1), 0},
+		{typeBool, true, 0}, {typeString, "2048", 0}, {typeI32, int32(0), 0},
+	} {
+		data := gguftest.Build(t, 3,
+			gguftest.KV{Key: "llama.context_length", Type: typeU32, Value: uint32(32)},
+			gguftest.KV{Key: "future.context_length", Type: tc.kind, Value: tc.value},
+			gguftest.KV{Key: "general.architecture", Type: typeString, Value: "future"})
+		h, err := parseHeader(bytes.NewReader(data))
+		if err != nil || h.ContextLength != tc.want {
+			t.Errorf("%T(%v): got %d, %v; want %d", tc.value, tc.value, h.ContextLength, err, tc.want)
+		}
+	}
+}

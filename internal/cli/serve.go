@@ -250,15 +250,18 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 		fmt.Fprintf(d.Stderr, "llamactl: warning: --host %s doesn't include 127.0.0.1; `llamactl status` and the telemetry sidecar reach llama-server through localhost (use e.g. --host 127.0.0.1,%s)\n", bindHost, bindHost)
 	}
 
+	effectiveCtx, layout := localContext(d.Stderr, meta, recipe.CtxSize)
+	recipe.CtxSize = effectiveCtx
 	model := models.Model{
 		ID: meta.ID, HFRepo: meta.Repo, Arch: meta.Arch,
-		ParamsB: meta.ParamsB, MaxCtx: lookupMaxCtx(meta),
+		ParamsB: meta.ParamsB,
 	}
 	sizeGB := float64(meta.SizeBytes) / (1 << 30)
 
 	// Phase 6b: speculative decoding via --draft.
 	var verdict models.PairVerdict
 	var draftMeta models.Metadata
+	var draftCtx int
 	hasDraft := draftID != ""
 	if hasDraft {
 		var err error
@@ -267,11 +270,12 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 			return fmt.Errorf("%w: draft model %q is not installed; run `llamactl add %s` first",
 				ErrUserError, draftID, draftID)
 		}
+		draftCtx, _ = localContext(d.Stderr, draftMeta, effectiveCtx)
 		draftModel := models.Model{
 			ID: draftMeta.ID, HFRepo: draftMeta.Repo, Arch: draftMeta.Arch,
-			ParamsB: draftMeta.ParamsB, MaxCtx: lookupMaxCtx(draftMeta),
+			ParamsB: draftMeta.ParamsB,
 		}
-		verdict = models.SpeculativePair(model, draftModel, hw, recipeName)
+		verdict = models.SpeculativePairAtContext(model, draftModel, hw, effectiveCtx, draftCtx)
 		if !verdict.Ok {
 			return fmt.Errorf("%w: %s", ErrUserError, verdict.Reason)
 		}
@@ -285,17 +289,6 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	// Runs after model, hardware, and recipe are resolved — all four inputs
 	// (fileSize, arch, effectiveCtx, memsize) are in scope here. Runs before
 	// port allocation and before any plist/exec branch.
-	//
-	// effectiveCtx mirrors the capping logic in recipes.FlagsFor so the gate
-	// uses the same context size that llama-server will actually receive.
-	effectiveCtx := recipe.CtxSize
-	if model.MaxCtx > 0 && model.MaxCtx < effectiveCtx {
-		effectiveCtx = model.MaxCtx
-		if o.Ctx > 0 {
-			fmt.Fprintf(d.Stderr, "llamactl: warning: --ctx %d is above %s's trained context; using %d\n",
-				o.Ctx, model.ID, model.MaxCtx)
-		}
-	}
 	fileSize := int64(0)
 	if fi, err := os.Stat(meta.GGUFPath); err == nil {
 		fileSize = fi.Size()
@@ -304,12 +297,16 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	if d.Config != nil && d.Config.MemoryReserveGiB > 0 {
 		reserve = int64(d.Config.MemoryReserveGiB) << 30
 	}
+	kvBytes := kvCacheBytes(layout, effectiveCtx, recipe, o.Extra)
+	if kvBytes == 0 && fileSize > 0 {
+		fmt.Fprintf(d.Stderr, "llamactl: KV geometry unavailable, using file-size estimate at ctx=%d\n", effectiveCtx)
+	}
 	decision := safety.CheckServe(ctx, d.RunningSetProbe, safety.ServeRequest{
 		ModelID:      meta.ID,
 		FileSize:     fileSize,
 		Arch:         meta.Arch,
 		Ctx:          effectiveCtx,
-		KVBytes:      kvCacheBytes(meta.GGUFPath, effectiveCtx, recipe, o.Extra),
+		KVBytes:      kvBytes,
 		Memsize:      int64(hw.RAMBytes),
 		ReserveBytes: reserve,
 		Force:        force,
@@ -369,17 +366,6 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 
 	// Phase 6b: append speculative-decoding args when --draft was set + validated.
 	if hasDraft {
-		// Draft ctx capped at min(main ctx, draft.MaxCtx). model.MaxCtx is the
-		// main model's training ctx; 0 means "no cap known" — fall back to a
-		// generic 8192 (matching the chat recipe's default).
-		mainCtx := model.MaxCtx
-		if mainCtx == 0 {
-			mainCtx = 8192
-		}
-		draftCtx := lookupMaxCtx(draftMeta)
-		if draftCtx == 0 || draftCtx > mainCtx {
-			draftCtx = mainCtx
-		}
 		argv = append(argv, "--model-draft", draftMeta.GGUFPath)
 		argv = append(argv, "--ctx-size-draft", fmt.Sprintf("%d", draftCtx))
 	}
@@ -421,11 +407,7 @@ const defaultServerSlots = 4
 // passthrough flag replaces them). Returns 0 when the header can't be
 // read or lacks attention geometry; the gate then falls back to its
 // coarse ctx-tier estimate.
-func kvCacheBytes(ggufPath string, ctx int, recipe recipes.Recipe, extra []string) int64 {
-	header, err := gguf.ReadHeader(ggufPath)
-	if err != nil {
-		return 0
-	}
+func kvCacheBytes(layout gguf.KVLayout, ctx int, recipe recipes.Recipe, extra []string) int64 {
 	kType, vType := recipe.CacheTypeK, recipe.CacheTypeV
 	if v, ok := passthroughValue(extra, "--cache-type-k", "-ctk"); ok {
 		kType = v
@@ -439,7 +421,7 @@ func kvCacheBytes(ggufPath string, ctx int, recipe recipes.Recipe, extra []strin
 			slots = n
 		}
 	}
-	return header.KV.Bytes(ctx, slots, kType, vType)
+	return layout.Bytes(ctx, slots, kType, vType)
 }
 
 // userHome returns the user's home directory through the Deps seam.
@@ -448,16 +430,6 @@ func userHome(d *Deps) (string, error) {
 		return d.UserHomeDir()
 	}
 	return os.UserHomeDir()
-}
-
-// lookupMaxCtx returns Model.MaxCtx if the model is in PreferredIDs,
-// else falls back to 0 (which recipes.FlagsFor treats as "no cap").
-// We don't put MaxCtx into Metadata, so this lookup is best-effort.
-func lookupMaxCtx(meta models.Metadata) int {
-	if m, ok := models.PreferredIDs[meta.ID]; ok {
-		return m.MaxCtx
-	}
-	return 0
 }
 
 func runServeForeground(ctx context.Context, d *Deps, name, llamaServer string, argv []string, endpoint, recipeName string) error {

@@ -17,6 +17,10 @@ import (
 // GGUF value type codes (subset). Source: GGUF v3 spec.
 // Only the codes writeValue actually serializes are exported.
 const (
+	TypeU8     uint32 = 0
+	TypeI8     uint32 = 1
+	TypeU16    uint32 = 2
+	TypeI16    uint32 = 3
 	TypeU32    uint32 = 4
 	TypeI32    uint32 = 5
 	TypeBool   uint32 = 7
@@ -114,6 +118,14 @@ func writeString(w *bytes.Buffer, s string) {
 
 func writeValue(w *bytes.Buffer, kind uint32, v any) error {
 	switch kind {
+	case TypeU8:
+		binary.Write(w, binary.LittleEndian, v.(uint8))
+	case TypeI8:
+		binary.Write(w, binary.LittleEndian, v.(int8))
+	case TypeU16:
+		binary.Write(w, binary.LittleEndian, v.(uint16))
+	case TypeI16:
+		binary.Write(w, binary.LittleEndian, v.(int16))
 	case TypeString:
 		s, ok := v.(string)
 		if !ok {

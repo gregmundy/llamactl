@@ -15,6 +15,7 @@ import (
 	"github.com/gregmundy/llamactl/internal/hardware"
 	"github.com/gregmundy/llamactl/internal/launchd"
 	"github.com/gregmundy/llamactl/internal/models"
+	"github.com/gregmundy/llamactl/internal/safety"
 	"github.com/gregmundy/llamactl/internal/server"
 )
 
@@ -1322,15 +1323,24 @@ func TestServeDetachedLeavesNonShimPathAlone(t *testing.T) {
 // extends it sparsely to sizeBytes so os.Stat reports a realistic size.
 func writeModelGGUF(t *testing.T, d *Deps, layers uint32, sizeBytes int64) {
 	t.Helper()
+	writeContextGGUF(t, d, layers, sizeBytes, 0)
+}
+
+func writeContextGGUF(t *testing.T, d *Deps, layers uint32, sizeBytes int64, trained uint32) {
+	t.Helper()
 	meta, _ := d.ModelStore.Get(context.Background(), "qwen2.5-7b-instruct")
 	u32 := func(k string, v uint32) gguftest.KV { return gguftest.KV{Key: k, Type: gguftest.TypeU32, Value: v} }
-	body := gguftest.Build(t, 3,
-		gguftest.KV{Key: "general.architecture", Type: gguftest.TypeString, Value: "qwen2"},
+	kvs := []gguftest.KV{
+		{Key: "general.architecture", Type: gguftest.TypeString, Value: "qwen2"},
 		u32("qwen2.block_count", layers),
 		u32("qwen2.embedding_length", 4096),
 		u32("qwen2.attention.head_count", 32),
 		u32("qwen2.attention.head_count_kv", 8),
-	)
+	}
+	if trained > 0 {
+		kvs = append(kvs, u32("qwen2.context_length", trained))
+	}
+	body := gguftest.Build(t, 3, kvs...)
 	if err := os.MkdirAll(filepath.Dir(meta.GGUFPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1402,5 +1412,95 @@ func TestServeAcceptsSemverLlamaServer(t *testing.T) {
 	d.ServerProber = fakeProberPhase3{Version: server.Version{Semver: "1.2.3", SHA: "a1b2c3d"}}
 	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach"); err != nil {
 		t.Fatalf("serve with a semver llama-server: %v", err)
+	}
+}
+
+func TestServeContextBudget(t *testing.T) {
+	const id = "qwen2.5-7b-instruct"
+	for _, tc := range []struct {
+		name          string
+		ram           int64
+		trained       uint32
+		request, want int
+		note          string
+	}{
+		{"recipe", 24, 4096, 0, 4096, "GGUF"},
+		{"explicit", 48, 8192, 65536, 8192, "GGUF"},
+		{"smaller", 24, 16384, 2048, 2048, ""},
+		{"catalog", 48, 131072, 65536, 32768, "catalog"},
+		{"fallback", 24, 0, 65536, 32768, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _, _ := makeServeDeps(t)
+			ram := tc.ram << 30
+			d.HardwareDetector = fakeHardwareDetector{Info: hardware.Info{RAMBytes: uint64(ram)}}
+			const size = 4 << 30
+			writeContextGGUF(t, d, 32, size, tc.trained)
+			// 32 layers x 8 heads x 128 dimensions x K and V x f16.
+			kv := int64(tc.want) * 32 * 8 * 128 * 2 * 2
+			used := safety.MemoryBudget(ram, safety.DefaultReserveBytes) - safety.LoadEstimateWithKV(size, kv)
+			probe := &fakeRunningSetProbe{runs: []safety.Run{{RSS: used}}}
+			d.RunningSetProbe = probe
+			args := []string{"serve", id, "--detach"}
+			if tc.request > 0 {
+				args = append(args, "--ctx", strconv.Itoa(tc.request))
+			}
+			_, stderr, err := runRoot(t, d, args...)
+			if err != nil {
+				t.Fatalf("at budget: %v", err)
+			}
+			if v, _ := flagValue(plistArgv(t, d, id), "--ctx-size"); v != strconv.Itoa(tc.want) {
+				t.Errorf("argv ctx %s, want %d", v, tc.want)
+			}
+			if !strings.Contains(stderr, tc.note) {
+				t.Errorf("missing %q in %q", tc.note, stderr)
+			}
+			probe.runs[0].RSS++
+			if _, _, err := runRoot(t, d, args...); !errors.Is(err, ErrUserError) {
+				t.Errorf("one byte over budget: %v", err)
+			}
+		})
+	}
+}
+
+func TestServeContextDraft(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	draft := models.Metadata{ID: "tiny", GGUFPath: filepath.Join(t.TempDir(), "tiny.gguf"), Arch: models.ArchQwen25, ParamsB: 1}
+	if err := d.ModelStore.Put(context.Background(), draft); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(draft.GGUFPath, gguftest.Build(t, 3,
+		gguftest.KV{Key: "general.architecture", Type: gguftest.TypeString, Value: "qwen2"},
+		gguftest.KV{Key: "qwen2.context_length", Type: gguftest.TypeU32, Value: uint32(2048)}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []int{1024, 4096} {
+		argv := servedArgv(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--draft", "tiny", "--ctx", strconv.Itoa(request))
+		if v, _ := flagValue(argv, "--ctx-size-draft"); v != strconv.Itoa(min(request, 2048)) {
+			t.Errorf("main %d draft %s", request, v)
+		}
+	}
+}
+
+func TestServeContextUnknown(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	meta := models.Metadata{ID: "custom", GGUFPath: filepath.Join(t.TempDir(), "custom.gguf"), ParamsB: 7}
+	if err := d.ModelStore.Put(context.Background(), meta); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(meta.GGUFPath, gguftest.Build(t, 3,
+		gguftest.KV{Key: "general.architecture", Type: gguftest.TypeString, Value: "future"},
+		gguftest.KV{Key: "llama.context_length", Type: gguftest.TypeU32, Value: uint32(128)}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := runRoot(t, d, "serve", meta.ID, "--ctx", "16384", "--detach")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := flagValue(plistArgv(t, d, meta.ID), "--ctx-size"); v != "16384" {
+		t.Errorf("ctx %s", v)
+	}
+	if !strings.Contains(stderr, "unknown") || !strings.Contains(stderr, "estimate") {
+		t.Errorf("missing fallback explanation: %s", stderr)
 	}
 }
