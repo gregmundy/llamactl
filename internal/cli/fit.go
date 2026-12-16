@@ -396,7 +396,16 @@ func runFitSpeculativeAtContext(ctx context.Context, d *Deps, mainID string, lim
 		return err
 	}
 
-	mainCtx, _ := localContext(d.Stderr, mainMeta, request)
+	mainCtx, mainLayout := localContext(d.Stderr, mainMeta, request)
+	mainSize := installedSize(mainMeta)
+	mainKV := mainLayout.Bytes(mainCtx, defaultServerSlots, "f16", "f16")
+	mainBytes := float64(mainSize) + float64(mainKV)
+	if mainKV == 0 && mainSize > 0 {
+		mainBytes = float64(safety.LoadEstimate(mainSize, mainMeta.Arch, mainCtx))
+		if d.Stderr != nil {
+			fmt.Fprintf(d.Stderr, "llamactl: main KV geometry unavailable, using file-size estimate at ctx=%d\n", mainCtx)
+		}
+	}
 	mainModel := models.Model{
 		ID: mainMeta.ID, HFRepo: mainMeta.Repo, Arch: mainMeta.Arch,
 		ParamsB: mainMeta.ParamsB,
@@ -419,8 +428,19 @@ func runFitSpeculativeAtContext(ctx context.Context, d *Deps, mainID string, lim
 		if candidate.Arch != mainMeta.Arch {
 			continue
 		}
-		draftCtx, _ := localContext(d.Stderr, candidate, mainCtx)
+		draftCtx, draftLayout := selectLocalContext(d.Stderr, candidate, mainCtx, true)
 		verdict := models.SpeculativePairAtContext(mainModel, draftModel, hw, mainCtx, draftCtx)
+		draftBytes, loadErr := draftLoad(d.Stderr, candidate, draftCtx, draftLayout, nil)
+		if loadErr != nil {
+			verdict.Ok = false
+			verdict.Reason = loadErr.Error()
+		} else if mainBytes > 0 && mainSize > 0 {
+			verdict.CombinedRAMGB = (mainBytes + float64(draftBytes)) / (1 << 30)
+			if verdict.Ok && verdict.CombinedRAMGB > models.GpuAddressableGB(hw)-models.SpeculativeHeadroomGB {
+				verdict.Ok = false
+				verdict.Reason = "installed weights and KV exceed usable RAM"
+			}
+		}
 		v := "ok"
 		switch {
 		case !verdict.Ok:
@@ -489,6 +509,6 @@ func runFitSpeculativeAtContext(ctx context.Context, d *Deps, mainID string, lim
 		return fmt.Errorf("flush tabwriter: %w", err)
 	}
 	fmt.Fprintln(d.Stdout)
-	fmt.Fprintln(d.Stdout, "Note: speculative decoding speedup depends on workload; ratio is a heuristic only.")
+	fmt.Fprintln(d.Stdout, "Note: combined RAM estimates assume f16 caches. Speculative decoding speedup depends on workload; ratio is a heuristic only.")
 	return nil
 }

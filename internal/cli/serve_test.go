@@ -1504,3 +1504,98 @@ func TestServeContextUnknown(t *testing.T) {
 		t.Errorf("missing fallback explanation: %s", stderr)
 	}
 }
+
+func TestDiscoveryGeometryLimit(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	writeContextGGUF(t, d, 1025, 1<<30, 4096)
+	meta, _ := d.ModelStore.Get(context.Background(), "qwen2.5-7b-instruct")
+	ctx, layout := localContext(nil, meta, 8192)
+	if ctx != 4096 || len(layout.Layers) != 0 {
+		t.Errorf("discovery ctx=%d layers=%d", ctx, len(layout.Layers))
+	}
+	// Exercise speculative discovery with the same invalid geometry on both
+	// sides. Main tier 1.5 GiB + draft 1 GiB weights and 2 GiB KV fallback.
+	draft := meta
+	draft.ID, draft.Repo, draft.ParamsB = "small", "", 1
+	if err := d.ModelStore.Put(context.Background(), draft); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := runRoot(t, d, "fit", meta.ID, "--speculative", "--ctx", "8192")
+	if err != nil || !strings.Contains(out, "4.5 GB") || !strings.Contains(stderr, "draft KV geometry unavailable") {
+		t.Errorf("discovery fallback: %v %s %s", err, out, stderr)
+	}
+}
+
+func TestDraftLaunchBudget(t *testing.T) {
+	const id = "qwen2.5-7b-instruct"
+	for _, ram := range []int64{24 << 30, 48 << 30} {
+		d, _, ports := makeServeDeps(t)
+		d.HardwareDetector = fakeHardwareDetector{Info: hardware.Info{RAMBytes: uint64(ram)}}
+		writeContextGGUF(t, d, 32, 4<<30, 16384)
+		other, _, _ := makeServeDeps(t)
+		writeContextGGUF(t, other, 16, 1<<30, 4096)
+		draft, _ := other.ModelStore.Get(context.Background(), id)
+		draft.ID, draft.Repo, draft.ParamsB, draft.SizeBytes = "small", "", 1, 123
+		if err := d.ModelStore.Put(context.Background(), draft); err != nil {
+			t.Fatal(err)
+		}
+		// Main f16, draft f16 by default or explicit q8_0 keys and f32 values.
+		args := []string{"serve", id, "--detach", "--ctx", "65536", "--draft", "small"}
+		row := int64(4096)
+		if ram == 48<<30 {
+			args = append(args, "--", "--cache-type-k-draft", "q8_0", "-ctvd", "f32")
+			row = 32*34 + 1024*4
+		}
+		main := safety.LoadEstimateWithKV(4<<30, 2<<30)
+		pair := main + (1 << 30) + 4096*16*row
+		probe := &fakeRunningSetProbe{runs: []safety.Run{{RSS: safety.MemoryBudget(ram, safety.DefaultReserveBytes) - pair + 1}}}
+		d.RunningSetProbe = probe
+		if _, _, err := runRoot(t, d, args[:5]...); err != nil {
+			t.Fatal(err)
+		}
+		before := len(ports.Allocated)
+		if _, _, err := runRoot(t, d, args...); !errors.Is(err, ErrUserError) || len(ports.Allocated) != before {
+			t.Errorf("%d: pair one byte over reached launch: %v", ram, err)
+		}
+		probe.runs[0].RSS--
+		argv := servedArgv(t, d, args...)
+		flags := map[string]string{"--ctx-size": "16384", "--ctx-size-draft": "4096", "--model-draft": draft.GGUFPath}
+		if ram == 48<<30 {
+			flags["--cache-type-k-draft"] = "q8_0"
+			flags["-ctvd"] = "f32"
+		}
+		for flag, want := range flags {
+			if got, _ := flagValue(argv, flag); got != want {
+				t.Errorf("%s=%s want %s", flag, got, want)
+			}
+		}
+		// fit assumes f16 caches and reports weights + caches, excluding runtime.
+		if out, _, err := runRoot(t, d, "fit", id, "--speculative", "--ctx", "65536"); err != nil || !strings.Contains(out, "7.2 GB") {
+			t.Errorf("fit %v %s", err, out)
+		}
+	}
+}
+
+func TestDraftLaunchFallback(t *testing.T) {
+	d, _, ports := makeServeDeps(t)
+	const id = "qwen2.5-7b-instruct"
+	writeContextGGUF(t, d, 8, 1<<30, 32768)
+	draft := models.Metadata{ID: "small", Arch: models.ArchQwen25, ParamsB: 1, GGUFPath: filepath.Join(t.TempDir(), "draft.gguf")}
+	if err := d.ModelStore.Put(context.Background(), draft); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"serve", id, "--detach", "--draft", "small", "--ctx", "32768"}
+	if _, _, err := runRoot(t, d, args...); !errors.Is(err, ErrUserError) || len(ports.Allocated) != 0 {
+		t.Errorf("unbounded draft: %v", err)
+	}
+	if err := os.WriteFile(draft.GGUFPath, []byte("unknown"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := runRoot(t, d, args...)
+	if err != nil || !strings.Contains(stderr, "draft KV") {
+		t.Errorf("missing fallback: %v %s", err, stderr)
+	}
+	if got, _ := flagValue(plistArgv(t, d, id), "--ctx-size-draft"); got != "8192" {
+		t.Errorf("unknown draft ctx=%s", got)
+	}
+}

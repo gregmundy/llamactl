@@ -262,6 +262,7 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	var verdict models.PairVerdict
 	var draftMeta models.Metadata
 	var draftCtx int
+	var draftBytes int64
 	hasDraft := draftID != ""
 	if hasDraft {
 		var err error
@@ -270,7 +271,8 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 			return fmt.Errorf("%w: draft model %q is not installed; run `llamactl add %s` first",
 				ErrUserError, draftID, draftID)
 		}
-		draftCtx, _ = localContext(d.Stderr, draftMeta, effectiveCtx)
+		var draftLayout gguf.KVLayout
+		draftCtx, draftLayout = selectLocalContext(d.Stderr, draftMeta, effectiveCtx, true)
 		draftModel := models.Model{
 			ID: draftMeta.ID, HFRepo: draftMeta.Repo, Arch: draftMeta.Arch,
 			ParamsB: draftMeta.ParamsB,
@@ -278,6 +280,10 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 		verdict = models.SpeculativePairAtContext(model, draftModel, hw, effectiveCtx, draftCtx)
 		if !verdict.Ok {
 			return fmt.Errorf("%w: %s", ErrUserError, verdict.Reason)
+		}
+		draftBytes, err = draftLoad(d.Stderr, draftMeta, draftCtx, draftLayout, o.Extra)
+		if err != nil {
+			return err
 		}
 		if verdict.Reason != "" {
 			// Warning band (Ok=true but Reason non-empty): print to stderr, continue.
@@ -293,6 +299,12 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	if fi, err := os.Stat(meta.GGUFPath); err == nil {
 		fileSize = fi.Size()
 	}
+	if hasDraft && fileSize <= 0 {
+		fileSize = meta.SizeBytes
+		if fileSize <= 0 {
+			return fmt.Errorf("%w: cannot estimate main model weight size", ErrUserError)
+		}
+	}
 	reserve := safety.DefaultReserveBytes
 	if d.Config != nil && d.Config.MemoryReserveGiB > 0 {
 		reserve = int64(d.Config.MemoryReserveGiB) << 30
@@ -303,6 +315,7 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	}
 	decision := safety.CheckServe(ctx, d.RunningSetProbe, safety.ServeRequest{
 		ModelID:      meta.ID,
+		DraftBytes:   draftBytes,
 		FileSize:     fileSize,
 		Arch:         meta.Arch,
 		Ctx:          effectiveCtx,
@@ -415,13 +428,17 @@ func kvCacheBytes(layout gguf.KVLayout, ctx int, recipe recipes.Recipe, extra []
 	if v, ok := passthroughValue(extra, "--cache-type-v", "-ctv"); ok {
 		vType = v
 	}
+	return layout.Bytes(ctx, serverSlots(extra), kType, vType)
+}
+
+func serverSlots(extra []string) int {
 	slots := defaultServerSlots
 	if v, ok := passthroughValue(extra, "--parallel", "-np"); ok {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			slots = n
 		}
 	}
-	return layout.Bytes(ctx, slots, kType, vType)
+	return slots
 }
 
 // userHome returns the user's home directory through the Deps seam.

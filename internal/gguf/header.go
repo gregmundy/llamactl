@@ -177,52 +177,28 @@ func parseHeader(r io.Reader) (Header, error) {
 		}
 	}
 
-	if h.Architecture != "" {
-		wantKey := h.Architecture + ".block_count"
-		for _, kv := range entries {
-			if kv.key != wantKey {
-				continue
-			}
-			switch v := kv.value.(type) {
-			case uint32:
-				h.BlockCount = int(v)
-			case uint64:
-				h.BlockCount = int(v)
-			case int32:
-				if v >= 0 {
-					h.BlockCount = int(v)
-				}
-			case int64:
-				if v >= 0 {
-					h.BlockCount = int(v)
-				}
-			}
-			break
-		}
-	}
-
 	scalar := func(key string) (int, bool) {
 		for _, kv := range entries {
 			if kv.key != key {
 				continue
 			}
-			switch v := kv.value.(type) {
-			case uint32:
-				return int(v), true
-			case uint64:
-				return int(v), true
-			case int32:
-				return int(v), v >= 0
-			case int64:
-				return int(v), v >= 0
-			case uint16:
-				return int(v), true
-			case uint8:
-				return int(v), true
+			switch kv.value.(type) {
+			case uint8, uint16, uint32, uint64, int8, int16, int32, int64:
+				n := toInt64(kv.value)
+				if n < 0 || n > maxKVDimension {
+					return -1, true
+				}
+				return int(n), true
 			}
 			return 0, false
 		}
 		return 0, false
+	}
+	// Bound scalar block counts by the same limit as per-layer arrays.
+	if h.Architecture != "" {
+		if n, ok := scalar(h.Architecture + ".block_count"); ok && n > 0 && n <= maxKeptArrayLen {
+			h.BlockCount = n
+		}
 	}
 	array := func(key string) ([]int64, bool) {
 		for _, kv := range entries {
