@@ -118,7 +118,7 @@ func parseHeader(r io.Reader) (Header, error) {
 		if err := binary.Read(br, binary.LittleEndian, &kind); err != nil {
 			return Header{}, fmt.Errorf("kv[%d] type: %w", i, err)
 		}
-		value, err := readValue(br, kind)
+		value, err := readValue(br, kind, 0)
 		if err != nil {
 			return Header{}, fmt.Errorf("kv[%d] value (key=%q): %w", i, key, err)
 		}
@@ -338,7 +338,7 @@ func readString(r io.Reader) (string, error) {
 	return string(buf), nil
 }
 
-func readValue(r io.Reader, kind uint32) (any, error) {
+func readValue(r io.Reader, kind uint32, depth int) (any, error) {
 	switch kind {
 	case typeU8:
 		var v uint8
@@ -398,6 +398,12 @@ func readValue(r io.Reader, kind uint32) (any, error) {
 		if err := binary.Read(r, binary.LittleEndian, &arrayLen); err != nil {
 			return nil, fmt.Errorf("array length: %w", err)
 		}
+		// Count this array even when its contents will be discarded.
+		const maxArrayDepth = 8
+		depth++
+		if depth >= maxArrayDepth && elemType == typeArray && arrayLen > 0 {
+			return nil, fmt.Errorf("array nesting exceeds %d levels", maxArrayDepth)
+		}
 		// Short integer/bool arrays are per-layer attention settings
 		// (head_count_kv, sliding_window_pattern) and are kept as []int64.
 		// Everything else — tokenizer vocabularies, merges, scores — is
@@ -408,7 +414,7 @@ func readValue(r io.Reader, kind uint32) (any, error) {
 			kept = make([]int64, 0, arrayLen)
 		}
 		for i := uint64(0); i < arrayLen; i++ {
-			v, err := readValue(r, elemType)
+			v, err := readValue(r, elemType, depth)
 			if err != nil {
 				return nil, fmt.Errorf("array[%d]: %w", i, err)
 			}

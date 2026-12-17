@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -364,5 +365,39 @@ func TestTrainedContext(t *testing.T) {
 		if err != nil || h.ContextLength != tc.want {
 			t.Errorf("%T(%v): got %d, %v; want %d", tc.value, tc.value, h.ContextLength, err, tc.want)
 		}
+	}
+}
+
+func TestHeaderArrayDepth(t *testing.T) {
+	flat := gguftest.ArrayValue{ElemType: typeU32, Items: []any{uint32(1), uint32(2)}}
+	branch := flat
+	for depth := 1; depth < 7; depth++ {
+		branch = gguftest.ArrayValue{ElemType: typeArray, Items: []any{branch}}
+	}
+	siblings := gguftest.ArrayValue{ElemType: typeArray, Items: []any{branch, branch}}
+	for _, tc := range []struct {
+		name   string
+		value  gguftest.ArrayValue
+		reject bool
+	}{
+		{"flat", flat, false},
+		{"eight_siblings", siblings, false},
+		{"nine", gguftest.ArrayValue{ElemType: typeArray, Items: []any{siblings}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := gguftest.Build(t, 3,
+				gguftest.KV{Key: "general.architecture", Type: typeString, Value: "llama"},
+				gguftest.KV{Key: "extra.first", Type: typeArray, Value: tc.value},
+				gguftest.KV{Key: "extra.second", Type: typeArray, Value: tc.value},
+				gguftest.KV{Key: "llama.context_length", Type: typeU32, Value: uint32(4096)})
+			h, err := parseHeader(bytes.NewReader(data))
+			if tc.reject {
+				if err == nil || !strings.Contains(err.Error(), "array nesting") || !reflect.DeepEqual(h, Header{}) {
+					t.Fatalf("want array nesting error and empty header, got %+v, %v", h, err)
+				}
+			} else if err != nil || h.ContextLength != 4096 {
+				t.Fatalf("want subsequent context 4096, got %+v, %v", h, err)
+			}
+		})
 	}
 }

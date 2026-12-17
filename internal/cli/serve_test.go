@@ -1326,7 +1326,7 @@ func writeModelGGUF(t *testing.T, d *Deps, layers uint32, sizeBytes int64) {
 	writeContextGGUF(t, d, layers, sizeBytes, 0)
 }
 
-func writeContextGGUF(t *testing.T, d *Deps, layers uint32, sizeBytes int64, trained uint32) {
+func writeContextGGUF(t *testing.T, d *Deps, layers uint32, sizeBytes int64, trained uint32, extra ...gguftest.KV) {
 	t.Helper()
 	meta, _ := d.ModelStore.Get(context.Background(), "qwen2.5-7b-instruct")
 	u32 := func(k string, v uint32) gguftest.KV { return gguftest.KV{Key: k, Type: gguftest.TypeU32, Value: v} }
@@ -1340,7 +1340,7 @@ func writeContextGGUF(t *testing.T, d *Deps, layers uint32, sizeBytes int64, tra
 	if trained > 0 {
 		kvs = append(kvs, u32("qwen2.context_length", trained))
 	}
-	body := gguftest.Build(t, 3, kvs...)
+	body := gguftest.Build(t, 3, append(kvs, extra...)...)
 	if err := os.MkdirAll(filepath.Dir(meta.GGUFPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1597,5 +1597,34 @@ func TestDraftLaunchFallback(t *testing.T) {
 	}
 	if got, _ := flagValue(plistArgv(t, d, id), "--ctx-size-draft"); got != "8192" {
 		t.Errorf("unknown draft ctx=%s", got)
+	}
+}
+
+func TestFitSpeculativeArrayDepth(t *testing.T) {
+	const id = "qwen2.5-7b-instruct"
+	d, _, _ := makeServeDeps(t)
+	writeContextGGUF(t, d, 32, 1024, 8192)
+	for _, name := range []string{"nested", "peer"} {
+		other, _, _ := makeServeDeps(t)
+		a := gguftest.ArrayValue{ElemType: gguftest.TypeU32, Items: []any{uint32(1)}}
+		if name == "nested" {
+			for depth := 1; depth < 9; depth++ {
+				a = gguftest.ArrayValue{ElemType: gguftest.TypeArray, Items: []any{a}}
+			}
+		}
+		writeContextGGUF(t, other, 16, 1024, 4096, gguftest.KV{Key: "extra", Type: gguftest.TypeArray, Value: a})
+		draft, _ := other.ModelStore.Get(context.Background(), id)
+		draft.ID, draft.Repo, draft.ParamsB = name, "", 1
+		if err := d.ModelStore.Put(context.Background(), draft); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, stderr, err := runRoot(t, d, "fit", id, "--speculative", "--ctx", "8192")
+	if err != nil || !strings.Contains(stderr, "nested: draft KV geometry unavailable, conservative estimate") ||
+		!strings.Contains(stderr, "nested: trained context unknown") || strings.Contains(stderr, "peer: draft KV geometry unavailable") {
+		t.Errorf("want fallback for nested only, got %v, %s", err, stderr)
+	}
+	if !strings.Contains(out, "nested ") || !strings.Contains(out, "peer ") {
+		t.Errorf("missing draft candidates: %s", out)
 	}
 }
