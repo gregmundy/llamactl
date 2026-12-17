@@ -65,10 +65,10 @@ type fitRow struct {
 	Downloads int     `json:"downloads,omitempty"`
 	Likes     int     `json:"likes,omitempty"`
 
-	// sizeBytes and arch are unexported so they are not emitted in JSON output.
-	// They are used by the post-recommendation fit warning probe.
-	sizeBytes int64
-	arch      models.Arch
+	// Keep the inputs for the post-recommendation memory warning.
+	contextSize int
+	sizeBytes   int64
+	arch        models.Arch
 }
 
 func newFitCmd(d *Deps) *cobra.Command {
@@ -82,8 +82,11 @@ func newFitCmd(d *Deps) *cobra.Command {
 		Short: "Search HF and rank GGUF variants by fit on this host",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if ctxSize <= 0 {
+				return fmt.Errorf("%w: --ctx must be a positive token count, got %d", ErrUserError, ctxSize)
+			}
 			if speculative {
-				return runFitSpeculative(cmd.Context(), d, strings.Join(args, " "), limit)
+				return runFitSpeculativeAtContext(cmd.Context(), d, strings.Join(args, " "), limit, ctxSize)
 			}
 			return runFit(cmd.Context(), d, strings.Join(args, " "), install, ctxSize, limit, asJSON)
 		},
@@ -155,16 +158,20 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 			if err != nil {
 				return
 			}
-			paramsB := models.ParseParamCountFromRepo(hit.ID)
-			if paramsB == 0 {
-				paramsB = 13 // conservative fallback
+			catalog := catalogRepo(hit.ID)
+			arch := catalog.Arch
+			chosen := cappedContext(ctxSize, catalog.MaxCtx)
+			note := fmt.Sprintf("estimate at %d tokens (GGUF unverified)", chosen)
+			if chosen < ctxSize {
+				note += fmt.Sprintf(", catalog cap applied to --ctx %d", ctxSize)
 			}
-			arch := models.Arch("")
-			for _, m := range models.PreferredIDs {
-				if strings.EqualFold(m.HFRepo, hit.ID) {
-					arch = m.Arch
-					break
-				}
+			kvGB := models.KVCacheGB(arch, catalog.ParamsB, chosen)
+			if catalog.MaxCtx == 0 {
+				note += ", trained context unknown"
+			}
+			if kvGB == 0 {
+				kvGB = 1
+				note += ", 1 GB KV fallback"
 			}
 			var local []fitRow
 			for _, f := range repo.Siblings {
@@ -192,12 +199,8 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 					continue
 				}
 				sizeGB := float64(f.LFS.Size) / 1e9
-				kvGB := models.KVCacheGB(arch, paramsB, ctxSize)
-				if kvGB == 0 {
-					kvGB = 1.0
-				}
 				totalGB := sizeGB + kvGB
-				row := fitRow{Repo: hit.ID, Quant: q, SizeGB: sizeGB, Downloads: hit.Downloads, Likes: hit.Likes, sizeBytes: f.LFS.Size, arch: arch}
+				row := fitRow{contextSize: chosen, Repo: hit.ID, Quant: q, SizeGB: sizeGB, Downloads: hit.Downloads, Likes: hit.Likes, sizeBytes: f.LFS.Size, arch: arch}
 				switch {
 				case usable-totalGB >= fitHeadroomGB:
 					row.Verdict = "ok"
@@ -212,6 +215,7 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 					row.DeficitGB = totalGB - usable
 					row.Note = fmt.Sprintf("need %.0f GB more", row.DeficitGB)
 				}
+				row.Note += ", " + note
 				local = append(local, row)
 			}
 			if len(local) > 0 {
@@ -291,7 +295,8 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 	if install {
 		for _, r := range rows {
 			if r.Verdict == "ok" {
-				return runAdd(ctx, d, r.Repo, r.Quant, ctxSize, false)
+				fmt.Fprintln(d.Stderr, r.Note)
+				return runAdd(ctx, d, r.Repo, r.Quant, r.contextSize, false)
 			}
 		}
 		return fmt.Errorf("%w: no fit candidate for %q; run `llamactl fit %s` to see all options", ErrUserError, query, query)
@@ -320,7 +325,7 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 				reserve = int64(d.Config.MemoryReserveGiB) << 30
 			}
 			budget := safety.MemoryBudget(int64(hw.RAMBytes), reserve)
-			est := safety.LoadEstimate(rows[0].sizeBytes, rows[0].arch, ctxSize)
+			est := safety.LoadEstimate(rows[0].sizeBytes, rows[0].arch, rows[0].contextSize)
 			if used+est > budget {
 				fmt.Fprint(d.Stderr, "\n"+safety.FormatFitWarning(budget, used, est, runs))
 			}
@@ -377,6 +382,10 @@ type specRow struct {
 // runFitSpeculative is the --speculative branch of `llamactl fit`. The
 // positional arg is the MAIN model id; candidates come from ModelStore.List.
 func runFitSpeculative(ctx context.Context, d *Deps, mainID string, limit int) error {
+	return runFitSpeculativeAtContext(ctx, d, mainID, limit, fitDefaultCtx)
+}
+
+func runFitSpeculativeAtContext(ctx context.Context, d *Deps, mainID string, limit, request int) error {
 	mainMeta, err := d.ModelStore.Get(ctx, mainID)
 	if err != nil {
 		return fmt.Errorf("%w: main model %q is not installed; run `llamactl add %s` first",
@@ -387,9 +396,19 @@ func runFitSpeculative(ctx context.Context, d *Deps, mainID string, limit int) e
 		return err
 	}
 
+	mainCtx, mainLayout := localContext(d.Stderr, mainMeta, request)
+	mainSize := installedSize(mainMeta)
+	mainKV := mainLayout.Bytes(mainCtx, defaultServerSlots, "f16", "f16")
+	mainBytes := float64(mainSize) + float64(mainKV)
+	if mainKV == 0 && mainSize > 0 {
+		mainBytes = float64(safety.LoadEstimate(mainSize, mainMeta.Arch, mainCtx))
+		if d.Stderr != nil {
+			fmt.Fprintf(d.Stderr, "llamactl: main KV geometry unavailable, using file-size estimate at ctx=%d\n", mainCtx)
+		}
+	}
 	mainModel := models.Model{
 		ID: mainMeta.ID, HFRepo: mainMeta.Repo, Arch: mainMeta.Arch,
-		ParamsB: mainMeta.ParamsB, MaxCtx: lookupMaxCtx(mainMeta),
+		ParamsB: mainMeta.ParamsB,
 	}
 
 	all, err := d.ModelStore.List(ctx)
@@ -404,11 +423,23 @@ func runFitSpeculative(ctx context.Context, d *Deps, mainID string, limit int) e
 		}
 		draftModel := models.Model{
 			ID: candidate.ID, HFRepo: candidate.Repo, Arch: candidate.Arch,
-			ParamsB: candidate.ParamsB, MaxCtx: lookupMaxCtx(candidate),
+			ParamsB: candidate.ParamsB,
 		}
-		verdict := models.SpeculativePair(mainModel, draftModel, hw, "chat")
-		if !verdict.ArchMatch {
-			continue // omit arch-mismatches entirely (noise, not a candidate)
+		if candidate.Arch != mainMeta.Arch {
+			continue
+		}
+		draftCtx, draftLayout := selectLocalContext(d.Stderr, candidate, mainCtx, true)
+		verdict := models.SpeculativePairAtContext(mainModel, draftModel, hw, mainCtx, draftCtx)
+		draftBytes, loadErr := draftLoad(d.Stderr, candidate, draftCtx, draftLayout, nil)
+		if loadErr != nil {
+			verdict.Ok = false
+			verdict.Reason = loadErr.Error()
+		} else if mainBytes > 0 && mainSize > 0 {
+			verdict.CombinedRAMGB = (mainBytes + float64(draftBytes)) / (1 << 30)
+			if verdict.Ok && verdict.CombinedRAMGB > models.GpuAddressableGB(hw)-models.SpeculativeHeadroomGB {
+				verdict.Ok = false
+				verdict.Reason = "installed weights and KV exceed usable RAM"
+			}
 		}
 		v := "ok"
 		switch {
@@ -478,6 +509,6 @@ func runFitSpeculative(ctx context.Context, d *Deps, mainID string, limit int) e
 		return fmt.Errorf("flush tabwriter: %w", err)
 	}
 	fmt.Fprintln(d.Stdout)
-	fmt.Fprintln(d.Stdout, "Note: speculative decoding speedup depends on workload; ratio is a heuristic only.")
+	fmt.Fprintln(d.Stdout, "Note: combined RAM estimates assume f16 caches. Speculative decoding speedup depends on workload; ratio is a heuristic only.")
 	return nil
 }

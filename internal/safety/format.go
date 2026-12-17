@@ -33,7 +33,7 @@ func memGiB(b int64) string {
 //
 // Spec §6.1/§6.2. Running entries are sorted by RSS desc so the heaviest
 // model is named first.
-func formatServeReason(modelID string, budget, used, est, mem, reserve int64, ctx int, fileSize, kvBytes int64, runs []Run) string {
+func formatServeReason(modelID string, budget, used, est, mem, reserve int64, ctx int, fileSize, kvBytes int64, runs []Run, draft ...int64) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "llamactl: serving %s would exceed your memory budget.\n\n", modelID)
 	if len(runs) == 0 {
@@ -56,6 +56,11 @@ func formatServeReason(modelID string, budget, used, est, mem, reserve int64, ct
 		fmt.Fprintf(&sb, "  in use     %9s  (%s)\n", humanGiB(used), strings.Join(parts, ", "))
 	}
 
+	total := used + est
+	if len(draft) > 0 && draft[0] > 0 {
+		fmt.Fprintf(&sb, "  draft      %9s  (weights + KV cache)\n", humanGiB(draft[0]))
+		est -= draft[0]
+	}
 	if kvBytes > 0 {
 		// Estimate built from the model's own geometry.
 		fmt.Fprintf(&sb, "  this model %9s  (%s file + %s KV cache at ctx=%d + %s runtime)\n",
@@ -69,7 +74,7 @@ func formatServeReason(modelID string, budget, used, est, mem, reserve int64, ct
 			humanGiB(est), humanGiB(fileSize), multiplier, ctx)
 	}
 	fmt.Fprintln(&sb, "  ─────────")
-	fmt.Fprintf(&sb, "  total      %9s  → over by %s\n", humanGiB(used+est), humanGiB(used+est-budget))
+	fmt.Fprintf(&sb, "  total      %9s  → over by %s\n", humanGiB(total), humanGiB(total-budget))
 	return sb.String()
 }
 

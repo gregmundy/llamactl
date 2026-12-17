@@ -3,6 +3,7 @@ package safety
 import (
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/gregmundy/llamactl/internal/models"
 )
@@ -69,6 +70,7 @@ type ServeRequest struct {
 	// estimate is file + KV + runtime overhead; when 0 (header unreadable
 	// or lacking attention geometry) the coarse ctx-tier multiplier is used.
 	KVBytes      int64
+	DraftBytes   int64 // additional weights and cache sharing this server
 	Memsize      int64 // physical RAM bytes
 	ReserveBytes int64 // OS reserve; pass DefaultReserveBytes for the default
 	Force        bool
@@ -80,11 +82,19 @@ type ServeRequest struct {
 // On probe error the gate fails closed (refuses) unless Force is set.
 func CheckServe(ctx context.Context, p RunningSetProbe, req ServeRequest) Decision {
 	budget := MemoryBudget(req.Memsize, req.ReserveBytes)
+	overflow := Decision{Reason: "cannot bound serve memory estimate", Suggestion: "check model sizes and context."}
+	if req.FileSize > math.MaxInt64/8 || req.KVBytes > math.MaxInt64/2 || req.DraftBytes < 0 {
+		return overflow
+	}
 	est := LoadEstimate(req.FileSize, req.Arch, req.Ctx)
 	if req.KVBytes > 0 {
 		est = LoadEstimateWithKV(req.FileSize, req.KVBytes)
 	}
 
+	if req.DraftBytes > math.MaxInt64-est {
+		return overflow
+	}
+	est += req.DraftBytes
 	runs, err := p.List(ctx)
 	if err != nil {
 		reason := fmt.Sprintf("could not enumerate running serves: %v", err)
@@ -93,6 +103,9 @@ func CheckServe(ctx context.Context, p RunningSetProbe, req ServeRequest) Decisi
 
 	var used int64
 	for _, r := range runs {
+		if r.RSS < 0 || r.RSS > math.MaxInt64-est-used {
+			return overflow
+		}
 		used += r.RSS
 	}
 
@@ -100,7 +113,7 @@ func CheckServe(ctx context.Context, p RunningSetProbe, req ServeRequest) Decisi
 		return Decision{Allow: true}
 	}
 
-	reason := formatServeReason(req.ModelID, budget, used, est, req.Memsize, req.ReserveBytes, req.Ctx, req.FileSize, req.KVBytes, runs)
+	reason := formatServeReason(req.ModelID, budget, used, est, req.Memsize, req.ReserveBytes, req.Ctx, req.FileSize, req.KVBytes, runs, req.DraftBytes)
 	var suggestion string
 	if len(runs) == 0 {
 		suggestion = "try a smaller quant (`llamactl fit " + req.ModelID + "`), lower --ctx,\nor pass --force."

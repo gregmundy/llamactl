@@ -1,5 +1,7 @@
 package gguf
 
+import "math"
+
 // KVLayer is one transformer block's contribution to the KV cache.
 type KVLayer struct {
 	HeadsKV  int  // key/value heads kept (fewer than attention heads under GQA)
@@ -18,6 +20,8 @@ type KVLayout struct {
 }
 
 const (
+	// Generous bound for header dimensions and flattened KV rows.
+	maxKVDimension = 1 << 24
 	// llama.cpp sizes a sliding-window cache as window×sequences plus one
 	// micro-batch (n_ubatch, default 512), rounded up to its cell padding.
 	kvUBatch  = 512
@@ -59,7 +63,7 @@ func (l KVLayout) Bytes(ctx, seqs int, kType, vType string) int64 {
 		seqs = 1
 	}
 	slidingCells := ctx
-	if l.SlidingWindow > 0 {
+	if l.SlidingWindow > 0 && seqs <= (math.MaxInt-kvUBatch-kvCellPad)/l.SlidingWindow {
 		c := l.SlidingWindow*seqs + kvUBatch
 		c = (c + kvCellPad - 1) / kvCellPad * kvCellPad
 		if c < slidingCells {
@@ -72,8 +76,11 @@ func (l KVLayout) Bytes(ctx, seqs int, kType, vType string) int64 {
 		if layer.Sliding {
 			cells = int64(slidingCells)
 		}
-		total += cells * kvRowBytes(layer.HeadsKV*layer.KeyLen, kType)
-		total += cells * kvRowBytes(layer.HeadsKV*layer.ValueLen, vType)
+		row := kvRowBytes(layer.HeadsKV*layer.KeyLen, kType) + kvRowBytes(layer.HeadsKV*layer.ValueLen, vType)
+		if row <= 0 || cells > (math.MaxInt64-total)/row {
+			return math.MaxInt64
+		}
+		total += cells * row
 	}
 	return total
 }
@@ -86,7 +93,8 @@ const gemma3SlidingPattern = 6
 // scalar looks up an integer key; array looks up a per-layer integer
 // array (bools read as 0/1). Any missing essential yields the zero layout.
 func kvLayoutFrom(arch string, blocks int, scalar func(key string) (int, bool), array func(key string) ([]int64, bool)) KVLayout {
-	if arch == "" || blocks <= 0 {
+	// Scalar layouts must obey the same 1024-layer limit as per-layer arrays.
+	if arch == "" || blocks <= 0 || blocks > maxKeptArrayLen {
 		return KVLayout{}
 	}
 	p := arch + ".attention."
@@ -94,9 +102,12 @@ func kvLayoutFrom(arch string, blocks int, scalar func(key string) (int, bool), 
 	heads, haveHeads := scalar(p + "head_count")
 	embd, haveEmbd := scalar(arch + ".embedding_length")
 
+	if (haveHeads && heads <= 0) || (haveEmbd && embd <= 0) {
+		return KVLayout{}
+	}
 	// Per-head dims: explicit key_length/value_length, else embd/heads.
 	derived := 0
-	if haveHeads && haveEmbd && heads > 0 {
+	if haveHeads && haveEmbd && embd%heads == 0 {
 		derived = embd / heads
 	}
 	keyLen, ok := scalar(p + "key_length")
@@ -118,6 +129,9 @@ func kvLayoutFrom(arch string, blocks int, scalar func(key string) (int, bool), 
 			return KVLayout{}
 		}
 		for i, v := range perLayer {
+			if v <= 0 || v > maxKVDimension {
+				return KVLayout{}
+			}
 			headsKV[i] = int(v)
 		}
 	} else {
@@ -170,12 +184,15 @@ func kvLayoutFrom(arch string, blocks int, scalar func(key string) (int, bool), 
 
 	layout := KVLayout{Layers: make([]KVLayer, blocks), SlidingWindow: window}
 	for i := range layout.Layers {
-		if headsKV[i] <= 0 {
+		if headsKV[i] <= 0 || (haveHeads && headsKV[i] > heads) {
 			return KVLayout{}
 		}
 		layer := KVLayer{HeadsKV: headsKV[i], KeyLen: keyLen, ValueLen: valueLen, Sliding: sliding[i]}
 		if layer.Sliding {
 			layer.KeyLen, layer.ValueLen = keyLenSWA, valueLenSWA
+		}
+		if layer.KeyLen <= 0 || layer.ValueLen <= 0 || layer.HeadsKV > maxKVDimension/max(layer.KeyLen, layer.ValueLen) {
+			return KVLayout{}
 		}
 		layout.Layers[i] = layer
 	}

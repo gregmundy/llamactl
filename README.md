@@ -75,6 +75,23 @@ llamactl stop qwen2.5-3b-instruct
 | `long-context` | 32 K | q8_0 | Memory-efficient large context |
 | `low-memory` | 4 K | q4_0 | Minimal footprint |
 
+### Trained context and memory estimates
+
+`serve` starts with a positive `--ctx` or the recipe default. It applies the lower of the known catalog ceiling and local GGUF trained limit. A larger limit never increases the request. With neither limit available, the request stands. Diagnostics explain reductions and missing metadata. The draft starts at the chosen main context and applies its own limits.
+
+For GGUF v2/v3, only `<general.architecture>.context_length` for the declared architecture counts, in any key order, including unfamiliar architectures. Signed and unsigned 8/16/32/64-bit integers from 1 through 16,777,216 tokens are accepted. This upper bound is a parser sanity check. Missing, invalid or unreadable metadata gives an unknown limit. Header reads stop at 64 MiB or reject more than 10,000 entries.
+
+The memory gate sizes KV from the **total** `--ctx-size` passed to the server, attention geometry, cache types and slot settings. Without geometry it uses file size and a context tier. Remote `fit` estimates at `--ctx` (default 8192) subject to a matching catalog ceiling. It has no local header and uses a per-architecture q8_0 estimate or a fixed 1 GB KV fallback. That fallback can underestimate long contexts. Server builds and allocation settings can change actual usage.
+
+The coordinator verified the following in a direct isolated CPU control on Linux x86_64 with `llama-server` b13358 (commit `08c00f2be`), outside llamactl. Flags were `-ngl 0 -np 1 -t 1 --verbosity 4` with `-c 256` then `-c 512`. Paired values follow that order.
+
+| File | Trained tokens | Allocation `n_ctx` | `/props` `default_generation_settings.n_ctx` | CPU KV (MiB) |
+| --- | ---: | --- | --- | --- |
+| stories260K.gguf | 2048 (`llama.context_length` u32 and `n_ctx_train`) | 256 / 512 | 256 / 512 | 0.16 / 0.31 |
+| stories15M-q4_0.gguf | 128 | 256 / 512 | 128 / 128 | 1.69 / 3.38 |
+
+The second model produced an overflow warning. Its slot stayed at 128 in both runs while KV doubled. On this build, slot size alone could underestimate allocation.
+
 ## Speculative decoding
 
 llamactl can wire `llama-server`'s `--model-draft` flag for assisted decoding, where a smaller draft model proposes tokens that the main model verifies in parallel. Typical speedup: 1.5-3× depending on workload and draft quality.

@@ -272,3 +272,28 @@ func TestKVLayout_Qwen3MatchesLlamaServerLog(t *testing.T) {
 		t.Errorf("ctx 16384 q8_0 = %d MiB, want 952", got/MiB)
 	}
 }
+
+func TestKVGeometryLimit(t *testing.T) {
+	for _, tc := range []struct {
+		blocks, heads uint32
+		want          int
+	}{{1024, 8, 1024}, {1025, 8, 0}, {1, 8, 1}, {1, 0, 0}, {1, 9, 0}} {
+		h := parse(t, arch("test"), u32("test.context_length", 4096), u32("test.block_count", tc.blocks), u32("test.embedding_length", 1024), u32("test.attention.head_count", 8), u32("test.attention.head_count_kv", tc.heads))
+		if len(h.KV.Layers) != tc.want || h.ContextLength != 4096 {
+			t.Errorf("%+v: layers=%d trained=%d", tc, len(h.KV.Layers), h.ContextLength)
+		}
+	}
+}
+
+func TestKVInvalidDimensions(t *testing.T) {
+	for _, blocks := range []gguftest.KV{u32("test.block_count", 1), {Key: "test.block_count", Type: gguftest.TypeBool, Value: true}} {
+		width := uint32(1024)
+		if blocks.Type == gguftest.TypeU32 {
+			width++
+		}
+		h := parse(t, arch("test"), blocks, u32("test.embedding_length", width), u32("test.attention.head_count", 8))
+		if len(h.KV.Layers) != 0 {
+			t.Errorf("accepted invalid block count or fractional head width: %+v", h.KV)
+		}
+	}
+}

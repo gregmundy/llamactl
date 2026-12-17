@@ -15,6 +15,7 @@ import (
 	"github.com/gregmundy/llamactl/internal/hardware"
 	"github.com/gregmundy/llamactl/internal/launchd"
 	"github.com/gregmundy/llamactl/internal/models"
+	"github.com/gregmundy/llamactl/internal/safety"
 	"github.com/gregmundy/llamactl/internal/server"
 )
 
@@ -1322,15 +1323,24 @@ func TestServeDetachedLeavesNonShimPathAlone(t *testing.T) {
 // extends it sparsely to sizeBytes so os.Stat reports a realistic size.
 func writeModelGGUF(t *testing.T, d *Deps, layers uint32, sizeBytes int64) {
 	t.Helper()
+	writeContextGGUF(t, d, layers, sizeBytes, 0)
+}
+
+func writeContextGGUF(t *testing.T, d *Deps, layers uint32, sizeBytes int64, trained uint32, extra ...gguftest.KV) {
+	t.Helper()
 	meta, _ := d.ModelStore.Get(context.Background(), "qwen2.5-7b-instruct")
 	u32 := func(k string, v uint32) gguftest.KV { return gguftest.KV{Key: k, Type: gguftest.TypeU32, Value: v} }
-	body := gguftest.Build(t, 3,
-		gguftest.KV{Key: "general.architecture", Type: gguftest.TypeString, Value: "qwen2"},
+	kvs := []gguftest.KV{
+		{Key: "general.architecture", Type: gguftest.TypeString, Value: "qwen2"},
 		u32("qwen2.block_count", layers),
 		u32("qwen2.embedding_length", 4096),
 		u32("qwen2.attention.head_count", 32),
 		u32("qwen2.attention.head_count_kv", 8),
-	)
+	}
+	if trained > 0 {
+		kvs = append(kvs, u32("qwen2.context_length", trained))
+	}
+	body := gguftest.Build(t, 3, append(kvs, extra...)...)
 	if err := os.MkdirAll(filepath.Dir(meta.GGUFPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1402,5 +1412,219 @@ func TestServeAcceptsSemverLlamaServer(t *testing.T) {
 	d.ServerProber = fakeProberPhase3{Version: server.Version{Semver: "1.2.3", SHA: "a1b2c3d"}}
 	if _, _, err := runRoot(t, d, "serve", "qwen2.5-7b-instruct", "--detach"); err != nil {
 		t.Fatalf("serve with a semver llama-server: %v", err)
+	}
+}
+
+func TestServeContextBudget(t *testing.T) {
+	const id = "qwen2.5-7b-instruct"
+	for _, tc := range []struct {
+		name          string
+		ram           int64
+		trained       uint32
+		request, want int
+		note          string
+	}{
+		{"recipe", 24, 4096, 0, 4096, "GGUF"},
+		{"explicit", 48, 8192, 65536, 8192, "GGUF"},
+		{"smaller", 24, 16384, 2048, 2048, ""},
+		{"catalog", 48, 131072, 65536, 32768, "catalog"},
+		{"fallback", 24, 0, 65536, 32768, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _, _ := makeServeDeps(t)
+			ram := tc.ram << 30
+			d.HardwareDetector = fakeHardwareDetector{Info: hardware.Info{RAMBytes: uint64(ram)}}
+			const size = 4 << 30
+			writeContextGGUF(t, d, 32, size, tc.trained)
+			// 32 layers x 8 heads x 128 dimensions x K and V x f16.
+			kv := int64(tc.want) * 32 * 8 * 128 * 2 * 2
+			used := safety.MemoryBudget(ram, safety.DefaultReserveBytes) - safety.LoadEstimateWithKV(size, kv)
+			probe := &fakeRunningSetProbe{runs: []safety.Run{{RSS: used}}}
+			d.RunningSetProbe = probe
+			args := []string{"serve", id, "--detach"}
+			if tc.request > 0 {
+				args = append(args, "--ctx", strconv.Itoa(tc.request))
+			}
+			_, stderr, err := runRoot(t, d, args...)
+			if err != nil {
+				t.Fatalf("at budget: %v", err)
+			}
+			if v, _ := flagValue(plistArgv(t, d, id), "--ctx-size"); v != strconv.Itoa(tc.want) {
+				t.Errorf("argv ctx %s, want %d", v, tc.want)
+			}
+			if !strings.Contains(stderr, tc.note) {
+				t.Errorf("missing %q in %q", tc.note, stderr)
+			}
+			probe.runs[0].RSS++
+			if _, _, err := runRoot(t, d, args...); !errors.Is(err, ErrUserError) {
+				t.Errorf("one byte over budget: %v", err)
+			}
+		})
+	}
+}
+
+func TestServeContextDraft(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	draft := models.Metadata{ID: "tiny", GGUFPath: filepath.Join(t.TempDir(), "tiny.gguf"), Arch: models.ArchQwen25, ParamsB: 1}
+	if err := d.ModelStore.Put(context.Background(), draft); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(draft.GGUFPath, gguftest.Build(t, 3,
+		gguftest.KV{Key: "general.architecture", Type: gguftest.TypeString, Value: "qwen2"},
+		gguftest.KV{Key: "qwen2.context_length", Type: gguftest.TypeU32, Value: uint32(2048)}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []int{1024, 4096} {
+		argv := servedArgv(t, d, "serve", "qwen2.5-7b-instruct", "--detach", "--draft", "tiny", "--ctx", strconv.Itoa(request))
+		if v, _ := flagValue(argv, "--ctx-size-draft"); v != strconv.Itoa(min(request, 2048)) {
+			t.Errorf("main %d draft %s", request, v)
+		}
+	}
+}
+
+func TestServeContextUnknown(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	meta := models.Metadata{ID: "custom", GGUFPath: filepath.Join(t.TempDir(), "custom.gguf"), ParamsB: 7}
+	if err := d.ModelStore.Put(context.Background(), meta); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(meta.GGUFPath, gguftest.Build(t, 3,
+		gguftest.KV{Key: "general.architecture", Type: gguftest.TypeString, Value: "future"},
+		gguftest.KV{Key: "llama.context_length", Type: gguftest.TypeU32, Value: uint32(128)}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := runRoot(t, d, "serve", meta.ID, "--ctx", "16384", "--detach")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := flagValue(plistArgv(t, d, meta.ID), "--ctx-size"); v != "16384" {
+		t.Errorf("ctx %s", v)
+	}
+	if !strings.Contains(stderr, "unknown") || !strings.Contains(stderr, "estimate") {
+		t.Errorf("missing fallback explanation: %s", stderr)
+	}
+}
+
+func TestDiscoveryGeometryLimit(t *testing.T) {
+	d, _, _ := makeServeDeps(t)
+	writeContextGGUF(t, d, 1025, 1<<30, 4096)
+	meta, _ := d.ModelStore.Get(context.Background(), "qwen2.5-7b-instruct")
+	ctx, layout := localContext(nil, meta, 8192)
+	if ctx != 4096 || len(layout.Layers) != 0 {
+		t.Errorf("discovery ctx=%d layers=%d", ctx, len(layout.Layers))
+	}
+	// Exercise speculative discovery with the same invalid geometry on both
+	// sides. Main tier 1.5 GiB + draft 1 GiB weights and 2 GiB KV fallback.
+	draft := meta
+	draft.ID, draft.Repo, draft.ParamsB = "small", "", 1
+	if err := d.ModelStore.Put(context.Background(), draft); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := runRoot(t, d, "fit", meta.ID, "--speculative", "--ctx", "8192")
+	if err != nil || !strings.Contains(out, "4.5 GB") || !strings.Contains(stderr, "draft KV geometry unavailable") {
+		t.Errorf("discovery fallback: %v %s %s", err, out, stderr)
+	}
+}
+
+func TestDraftLaunchBudget(t *testing.T) {
+	const id = "qwen2.5-7b-instruct"
+	for _, ram := range []int64{24 << 30, 48 << 30} {
+		d, _, ports := makeServeDeps(t)
+		d.HardwareDetector = fakeHardwareDetector{Info: hardware.Info{RAMBytes: uint64(ram)}}
+		writeContextGGUF(t, d, 32, 4<<30, 16384)
+		other, _, _ := makeServeDeps(t)
+		writeContextGGUF(t, other, 16, 1<<30, 4096)
+		draft, _ := other.ModelStore.Get(context.Background(), id)
+		draft.ID, draft.Repo, draft.ParamsB, draft.SizeBytes = "small", "", 1, 123
+		if err := d.ModelStore.Put(context.Background(), draft); err != nil {
+			t.Fatal(err)
+		}
+		// Main f16, draft f16 by default or explicit q8_0 keys and f32 values.
+		args := []string{"serve", id, "--detach", "--ctx", "65536", "--draft", "small"}
+		row := int64(4096)
+		if ram == 48<<30 {
+			args = append(args, "--", "--cache-type-k-draft", "q8_0", "-ctvd", "f32")
+			row = 32*34 + 1024*4
+		}
+		main := safety.LoadEstimateWithKV(4<<30, 2<<30)
+		pair := main + (1 << 30) + 4096*16*row
+		probe := &fakeRunningSetProbe{runs: []safety.Run{{RSS: safety.MemoryBudget(ram, safety.DefaultReserveBytes) - pair + 1}}}
+		d.RunningSetProbe = probe
+		if _, _, err := runRoot(t, d, args[:5]...); err != nil {
+			t.Fatal(err)
+		}
+		before := len(ports.Allocated)
+		if _, _, err := runRoot(t, d, args...); !errors.Is(err, ErrUserError) || len(ports.Allocated) != before {
+			t.Errorf("%d: pair one byte over reached launch: %v", ram, err)
+		}
+		probe.runs[0].RSS--
+		argv := servedArgv(t, d, args...)
+		flags := map[string]string{"--ctx-size": "16384", "--ctx-size-draft": "4096", "--model-draft": draft.GGUFPath}
+		if ram == 48<<30 {
+			flags["--cache-type-k-draft"] = "q8_0"
+			flags["-ctvd"] = "f32"
+		}
+		for flag, want := range flags {
+			if got, _ := flagValue(argv, flag); got != want {
+				t.Errorf("%s=%s want %s", flag, got, want)
+			}
+		}
+		// fit assumes f16 caches and reports weights + caches, excluding runtime.
+		if out, _, err := runRoot(t, d, "fit", id, "--speculative", "--ctx", "65536"); err != nil || !strings.Contains(out, "7.2 GB") {
+			t.Errorf("fit %v %s", err, out)
+		}
+	}
+}
+
+func TestDraftLaunchFallback(t *testing.T) {
+	d, _, ports := makeServeDeps(t)
+	const id = "qwen2.5-7b-instruct"
+	writeContextGGUF(t, d, 8, 1<<30, 32768)
+	draft := models.Metadata{ID: "small", Arch: models.ArchQwen25, ParamsB: 1, GGUFPath: filepath.Join(t.TempDir(), "draft.gguf")}
+	if err := d.ModelStore.Put(context.Background(), draft); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"serve", id, "--detach", "--draft", "small", "--ctx", "32768"}
+	if _, _, err := runRoot(t, d, args...); !errors.Is(err, ErrUserError) || len(ports.Allocated) != 0 {
+		t.Errorf("unbounded draft: %v", err)
+	}
+	if err := os.WriteFile(draft.GGUFPath, []byte("unknown"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := runRoot(t, d, args...)
+	if err != nil || !strings.Contains(stderr, "draft KV") {
+		t.Errorf("missing fallback: %v %s", err, stderr)
+	}
+	if got, _ := flagValue(plistArgv(t, d, id), "--ctx-size-draft"); got != "8192" {
+		t.Errorf("unknown draft ctx=%s", got)
+	}
+}
+
+func TestFitSpeculativeArrayDepth(t *testing.T) {
+	const id = "qwen2.5-7b-instruct"
+	d, _, _ := makeServeDeps(t)
+	writeContextGGUF(t, d, 32, 1024, 8192)
+	for _, name := range []string{"nested", "peer"} {
+		other, _, _ := makeServeDeps(t)
+		a := gguftest.ArrayValue{ElemType: gguftest.TypeU32, Items: []any{uint32(1)}}
+		if name == "nested" {
+			for depth := 1; depth < 9; depth++ {
+				a = gguftest.ArrayValue{ElemType: gguftest.TypeArray, Items: []any{a}}
+			}
+		}
+		writeContextGGUF(t, other, 16, 1024, 4096, gguftest.KV{Key: "extra", Type: gguftest.TypeArray, Value: a})
+		draft, _ := other.ModelStore.Get(context.Background(), id)
+		draft.ID, draft.Repo, draft.ParamsB = name, "", 1
+		if err := d.ModelStore.Put(context.Background(), draft); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, stderr, err := runRoot(t, d, "fit", id, "--speculative", "--ctx", "8192")
+	if err != nil || !strings.Contains(stderr, "nested: draft KV geometry unavailable, conservative estimate") ||
+		!strings.Contains(stderr, "nested: trained context unknown") || strings.Contains(stderr, "peer: draft KV geometry unavailable") {
+		t.Errorf("want fallback for nested only, got %v, %s", err, stderr)
+	}
+	if !strings.Contains(out, "nested ") || !strings.Contains(out, "peer ") {
+		t.Errorf("missing draft candidates: %s", out)
 	}
 }

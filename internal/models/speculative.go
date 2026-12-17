@@ -50,6 +50,12 @@ const (
 //   - SizeRatio < SpeculativeWarnLowRatio (overhead may exceed speedup)
 //   - SizeRatio > SpeculativeWarnHighRatio (alignment likely poor)
 func SpeculativePair(main, draft Model, hw hardware.Info, recipe string) PairVerdict {
+	ctx := ctxForRecipe(recipe)
+	return SpeculativePairAtContext(main, draft, hw, ctx, ctx)
+}
+
+// SpeculativePairAtContext estimates each cache at its selected launch size.
+func SpeculativePairAtContext(main, draft Model, hw hardware.Info, mainCtx, draftCtx int) PairVerdict {
 	v := PairVerdict{
 		ArchMatch: main.Arch == draft.Arch,
 	}
@@ -73,9 +79,8 @@ func SpeculativePair(main, draft Model, hw hardware.Info, recipe string) PairVer
 	}
 
 	// Combined RAM math: weights + KV cache for each model.
-	ctx := ctxForRecipe(recipe)
 	v.CombinedRAMGB = approxWeightsGB(main) + approxWeightsGB(draft) +
-		KVCacheGB(main.Arch, main.ParamsB, ctx) + KVCacheGB(draft.Arch, draft.ParamsB, ctx)
+		KVCacheGB(main.Arch, main.ParamsB, mainCtx) + KVCacheGB(draft.Arch, draft.ParamsB, draftCtx)
 
 	usable := GpuAddressableGB(hw)
 	budget := usable - SpeculativeHeadroomGB

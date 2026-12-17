@@ -27,7 +27,7 @@ type Header struct {
 	TensorCount   uint64
 	Architecture  string // general.architecture
 	ParamsCount   uint64 // general.parameter_count
-	ContextLength uint64 // <Architecture>.context_length; 0 if absent
+	ContextLength uint64 // trained tokens (1..2^24), 0 if unknown
 	BlockCount    int    // <arch>.block_count; 0 if absent
 
 	// KV is the attention geometry that sizes the KV cache; its Layers
@@ -118,7 +118,7 @@ func parseHeader(r io.Reader) (Header, error) {
 		if err := binary.Read(br, binary.LittleEndian, &kind); err != nil {
 			return Header{}, fmt.Errorf("kv[%d] type: %w", i, err)
 		}
-		value, err := readValue(br, kind)
+		value, err := readValue(br, kind, 0)
 		if err != nil {
 			return Header{}, fmt.Errorf("kv[%d] value (key=%q): %w", i, key, err)
 		}
@@ -165,34 +165,12 @@ func parseHeader(r io.Reader) (Header, error) {
 			if kv.key != wantKey {
 				continue
 			}
-			switch v := kv.value.(type) {
-			case uint64:
-				h.ContextLength = v
-			case uint32:
-				h.ContextLength = uint64(v)
-			}
-			break
-		}
-	}
-
-	if h.Architecture != "" {
-		wantKey := h.Architecture + ".block_count"
-		for _, kv := range entries {
-			if kv.key != wantKey {
-				continue
-			}
-			switch v := kv.value.(type) {
-			case uint32:
-				h.BlockCount = int(v)
-			case uint64:
-				h.BlockCount = int(v)
-			case int32:
-				if v >= 0 {
-					h.BlockCount = int(v)
-				}
-			case int64:
-				if v >= 0 {
-					h.BlockCount = int(v)
+			// Reject bools (toInt64 also handles flag arrays). Unsigned
+			// values beyond MaxInt64 convert to negative and fail the range check.
+			const maxTrainedContext = 1 << 24
+			if _, flag := kv.value.(bool); !flag {
+				if n := toInt64(kv.value); n > 0 && n <= maxTrainedContext {
+					h.ContextLength = uint64(n)
 				}
 			}
 			break
@@ -204,23 +182,23 @@ func parseHeader(r io.Reader) (Header, error) {
 			if kv.key != key {
 				continue
 			}
-			switch v := kv.value.(type) {
-			case uint32:
-				return int(v), true
-			case uint64:
-				return int(v), true
-			case int32:
-				return int(v), v >= 0
-			case int64:
-				return int(v), v >= 0
-			case uint16:
-				return int(v), true
-			case uint8:
-				return int(v), true
+			switch kv.value.(type) {
+			case uint8, uint16, uint32, uint64, int8, int16, int32, int64:
+				n := toInt64(kv.value)
+				if n < 0 || n > maxKVDimension {
+					return -1, true
+				}
+				return int(n), true
 			}
 			return 0, false
 		}
 		return 0, false
+	}
+	// Bound scalar block counts by the same limit as per-layer arrays.
+	if h.Architecture != "" {
+		if n, ok := scalar(h.Architecture + ".block_count"); ok && n > 0 && n <= maxKeptArrayLen {
+			h.BlockCount = n
+		}
 	}
 	array := func(key string) ([]int64, bool) {
 		for _, kv := range entries {
@@ -360,7 +338,7 @@ func readString(r io.Reader) (string, error) {
 	return string(buf), nil
 }
 
-func readValue(r io.Reader, kind uint32) (any, error) {
+func readValue(r io.Reader, kind uint32, depth int) (any, error) {
 	switch kind {
 	case typeU8:
 		var v uint8
@@ -420,6 +398,12 @@ func readValue(r io.Reader, kind uint32) (any, error) {
 		if err := binary.Read(r, binary.LittleEndian, &arrayLen); err != nil {
 			return nil, fmt.Errorf("array length: %w", err)
 		}
+		// Count this array even when its contents will be discarded.
+		const maxArrayDepth = 8
+		depth++
+		if depth >= maxArrayDepth && elemType == typeArray && arrayLen > 0 {
+			return nil, fmt.Errorf("array nesting exceeds %d levels", maxArrayDepth)
+		}
 		// Short integer/bool arrays are per-layer attention settings
 		// (head_count_kv, sliding_window_pattern) and are kept as []int64.
 		// Everything else — tokenizer vocabularies, merges, scores — is
@@ -430,7 +414,7 @@ func readValue(r io.Reader, kind uint32) (any, error) {
 			kept = make([]int64, 0, arrayLen)
 		}
 		for i := uint64(0); i < arrayLen; i++ {
-			v, err := readValue(r, elemType)
+			v, err := readValue(r, elemType, depth)
 			if err != nil {
 				return nil, fmt.Errorf("array[%d]: %w", i, err)
 			}
