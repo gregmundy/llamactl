@@ -396,7 +396,11 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 		apiKey = d.Config.APIKey
 	}
 	if apiKey != "" {
-		argv = append(argv, "--api-key", apiKey)
+		keyArgs, err := apiKeyArgs(d, caps, apiKey)
+		if err != nil {
+			return err
+		}
+		argv = append(argv, keyArgs...)
 	}
 
 	// Phase 6b: append speculative-decoding args when --draft was set + validated.

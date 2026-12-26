@@ -158,3 +158,14 @@ func TestParseHelpForCaps_DraftCtx(t *testing.T) {
 		t.Error("DraftCtx = true on a build without --ctx-size-draft")
 	}
 }
+
+func TestParseHelpForCaps_APIKeyFile(t *testing.T) {
+	help := "--api-key KEY                           API key to use for authentication, multiple keys can be provided as a\n" +
+		"--api-key-file FNAME                    path to file containing API keys, one per line\n"
+	if !parseHelpForCaps(help).APIKeyFile {
+		t.Error("APIKeyFile = false on a build that lists --api-key-file")
+	}
+	if parseHelpForCaps("--api-key KEY                           API key\n").APIKeyFile {
+		t.Error("APIKeyFile = true on a build without --api-key-file")
+	}
+}

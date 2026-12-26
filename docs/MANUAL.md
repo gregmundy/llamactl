@@ -334,7 +334,7 @@ Run names must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` — same shape model id
 
 **Port allocation:** sibling `com.llamactl.*` plists are scanned; their ports are in the skip-list so concurrent detached serves on different runs pick distinct ports. Re-serving the same run name reuses its existing port.
 
-**Authentication:** if `api_key` is set (via `config` or `LLAMACTL_API_KEY` env), `--api-key <token>` is appended to llama-server's argv. The env var wins over the config file.
+**Authentication:** if `api_key` is set (via `config` or `LLAMACTL_API_KEY` env), llamactl writes it to `server-api-key` next to `config.yaml` (mode 0600) and appends `--api-key-file <path>` to llama-server's argv, so the key stays out of `ps` output and the plist. Servers without `--api-key-file`, and keys containing a line break or starting with `#`, get `--api-key <token>` instead. The env var wins over the config file.
 
 ### 4.10 `llamactl stop [<run-name>]`
 
