@@ -27,6 +27,10 @@ type Capabilities struct {
 	// since January 2024). llamactl then passes the key in a file so it
 	// doesn't appear in `ps` output or the plist.
 	APIKeyFile bool
+	// LazyMode is true when --help lists `--lazy-mode MODE` (llama.cpp
+	// v1.x): tensors marked for it, such as Gemma 4 per-layer embedding
+	// tables, can be read from the mapped file on demand.
+	LazyMode bool
 }
 
 // parseHelpForCaps extracts capability flags from the combined
@@ -58,6 +62,9 @@ func parseHelpForCaps(help string) Capabilities {
 		}
 		if hasHelpFlag(line, "--api-key-file") {
 			c.APIKeyFile = true
+		}
+		if hasHelpFlag(line, "--lazy-mode") {
+			c.LazyMode = true
 		}
 	}
 	return c

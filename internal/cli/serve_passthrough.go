@@ -48,6 +48,8 @@ var recipeFlagSpellings = map[string]string{
 	"--mlock":        "--mlock",
 	"--load-mode":    "--load-mode",
 	"-lm":            "--load-mode",
+	"--lazy-mode":    "--lazy-mode",
+	"-lzm":           "--lazy-mode",
 	"--flash-attn":   "--flash-attn",
 	"-fa":            "--flash-attn",
 	"--metrics":      "--metrics",
