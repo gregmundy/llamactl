@@ -115,3 +115,28 @@ func TestParseHelpForCaps_LegacyMlock(t *testing.T) {
 		t.Errorf("LoadMode = true, want false for help that only lists --mlock")
 	}
 }
+
+// Pinned to llama.cpp b13718 `llama-server --help`. --ple is an alias for
+// --shard; both load extra GGUF files (a per-layer embedding table, more
+// shards) next to the model.
+func TestParseHelpForCaps_Shard(t *testing.T) {
+	help := `-m,    --model FNAME                    model path to load
+                                        (env: LLAMA_ARG_MODEL)
+--ple, --shard FNAME,...                extra GGUF shards for the model, comma separated; may be given more
+                                        than once
+                                        paths may live anywhere, including on different drives; --ple is an
+                                        alias for --shard
+                                        (env: LLAMA_ARG_SHARD)
+-mu,   --model-url MODEL_URL            model download url (default: unused)
+`
+	if !parseHelpForCaps(help).Shard {
+		t.Error("Shard = false on a build that lists --ple, --shard")
+	}
+	// Mentioned only inside another flag's description: not supported.
+	older := `-m,    --model FNAME                    model path to load
+                                        see also --shard in newer builds
+`
+	if parseHelpForCaps(older).Shard {
+		t.Error("Shard = true on a build without a --shard definition line")
+	}
+}
