@@ -250,7 +250,11 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 		fmt.Fprintf(d.Stderr, "llamactl: warning: --host %s doesn't include 127.0.0.1; `llamactl status` and the telemetry sidecar reach llama-server through localhost (use e.g. --host 127.0.0.1,%s)\n", bindHost, bindHost)
 	}
 
-	effectiveCtx, layout := localContext(d.Stderr, meta, recipe.CtxSize)
+	ctxLabel := "recipe context"
+	if o.Ctx > 0 {
+		ctxLabel = "--ctx"
+	}
+	effectiveCtx, layout := localContext(d.Stderr, meta, recipe.CtxSize, ctxLabel)
 	recipe.CtxSize = effectiveCtx
 	model := models.Model{
 		ID: meta.ID, HFRepo: meta.Repo, Arch: meta.Arch,
@@ -272,7 +276,7 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 				ErrUserError, draftID, draftID)
 		}
 		var draftLayout gguf.KVLayout
-		draftCtx, draftLayout = selectLocalContext(d.Stderr, draftMeta, effectiveCtx, true)
+		draftCtx, draftLayout = selectLocalContext(d.Stderr, draftMeta, effectiveCtx, true, "draft context")
 		draftModel := models.Model{
 			ID: draftMeta.ID, HFRepo: draftMeta.Repo, Arch: draftMeta.Arch,
 			ParamsB: draftMeta.ParamsB,

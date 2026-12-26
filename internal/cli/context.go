@@ -36,11 +36,12 @@ func lookupMaxCtx(meta models.Metadata, header gguf.Header) int {
 }
 
 // localContext reads one snapshot for both the trained limit and KV geometry.
-func localContext(w io.Writer, meta models.Metadata, request int) (int, gguf.KVLayout) {
-	return selectLocalContext(w, meta, request, false)
+// label names where request came from ("--ctx", "recipe context") in warnings.
+func localContext(w io.Writer, meta models.Metadata, request int, label string) (int, gguf.KVLayout) {
+	return selectLocalContext(w, meta, request, false, label)
 }
 
-func selectLocalContext(w io.Writer, meta models.Metadata, request int, draft bool) (int, gguf.KVLayout) {
+func selectLocalContext(w io.Writer, meta models.Metadata, request int, draft bool, label string) (int, gguf.KVLayout) {
 	if w == nil {
 		w = io.Discard
 	}
@@ -63,7 +64,7 @@ func selectLocalContext(w io.Writer, meta models.Metadata, request int, draft bo
 		if chosen == int(header.ContextLength) {
 			source = "GGUF trained context"
 		}
-		fmt.Fprintf(w, "llamactl: warning: %s: --ctx %d exceeds %s, using %d\n", meta.ID, request, source, chosen)
+		fmt.Fprintf(w, "llamactl: warning: %s: %s %d exceeds %s, using %d\n", meta.ID, label, request, source, chosen)
 	}
 	return chosen, header.KV
 }
