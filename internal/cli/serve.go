@@ -340,10 +340,17 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	if kvBytes == 0 && fileSize > 0 {
 		fmt.Fprintf(d.Stderr, "llamactl: KV geometry unavailable, using file-size estimate at ctx=%d\n", effectiveCtx)
 	}
+	// A detached serve replaces the running service of the same name, so
+	// that copy's memory is freed before the new one loads.
+	replacing := ""
+	if detach {
+		replacing = name
+	}
 	decision := safety.CheckServe(ctx, d.RunningSetProbe, safety.ServeRequest{
 		ModelID:        meta.ID,
 		DraftBytes:     draftBytes,
 		CompanionBytes: companions,
+		Replacing:      replacing,
 		FileSize:       fileSize,
 		Arch:           meta.Arch,
 		Ctx:            effectiveCtx,
@@ -371,7 +378,8 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	// re-serve), drop our own port from skip so we keep using it.
 	skipPorts, _ := launchd.PortsInUse(d.LaunchAgentsDir)
 	ownLabel := "com.llamactl." + name
-	if ownPort := launchd.PortFor(d.LaunchAgentsDir, ownLabel); ownPort > 0 {
+	ownPort := launchd.PortFor(d.LaunchAgentsDir, ownLabel)
+	if ownPort > 0 {
 		filtered := skipPorts[:0]
 		for _, p := range skipPorts {
 			if p != ownPort {
@@ -380,9 +388,19 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 		}
 		skipPorts = filtered
 	}
-	chosen, err := d.PortAllocator.Free(requestedPort, skipPorts)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUserError, err)
+	// A detached re-serve on the running service's own port keeps it: the
+	// old llama-server still holds the port when it would be probed, and
+	// is booted out before the new one binds. Probing would move the
+	// service to the next port.
+	var chosen int
+	if info, _ := d.LaunchdService.Print(ctx, ownLabel); detach && ownPort > 0 && ownPort == requestedPort && info.PID > 0 {
+		chosen = ownPort
+	} else {
+		var err error
+		chosen, err = d.PortAllocator.Free(requestedPort, skipPorts)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrUserError, err)
+		}
 	}
 	switch {
 	case requestedPort == 0:

@@ -74,9 +74,13 @@ type ServeRequest struct {
 	// CompanionBytes is the on-disk size of extra GGUFs loaded next to
 	// the model (--ple/--shard tables and shards, --mmproj projectors).
 	CompanionBytes int64
-	Memsize        int64 // physical RAM bytes
-	ReserveBytes   int64 // OS reserve; pass DefaultReserveBytes for the default
-	Force          bool
+	// Replacing is the run ID this serve replaces (a detached re-serve of
+	// the same name). Its running copy is booted out before the new one
+	// loads, so it isn't counted as in use.
+	Replacing    string
+	Memsize      int64 // physical RAM bytes
+	ReserveBytes int64 // OS reserve; pass DefaultReserveBytes for the default
+	Force        bool
 }
 
 // CheckServe runs the memory gate. Refuses when sum(running RSS) +
@@ -102,10 +106,17 @@ func CheckServe(ctx context.Context, p RunningSetProbe, req ServeRequest) Decisi
 		return overflow
 	}
 	est += req.CompanionBytes
-	runs, err := p.List(ctx)
+	listed, err := p.List(ctx)
 	if err != nil {
 		reason := fmt.Sprintf("could not enumerate running serves: %v", err)
 		return decide(req.Force, reason, "fix the launchctl error or pass --force.")
+	}
+	runs := make([]Run, 0, len(listed))
+	for _, r := range listed {
+		if req.Replacing != "" && r.ID == req.Replacing {
+			continue
+		}
+		runs = append(runs, r)
 	}
 
 	var used int64
