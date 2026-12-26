@@ -1,7 +1,7 @@
 # llamactl — User Manual
 
-**Version:** v1.9.2
-**Date:** 2026-05-25
+**Version:** v1.10.0
+**Date:** 2026-12-26
 **Audience:** Product manager sign-off + end users.
 
 This document describes every user-facing capability of `llamactl`: every command, every flag, every configuration key, every doctor check, and every storage location. It maps the implemented surface to the PRD v1.5 acceptance criteria so reviewers can confirm scope was met.
@@ -951,6 +951,7 @@ The PRD called out the following as **out of scope** for v1. Re-elevation in lat
 | v1.8.0 | 2026-05-27 | New `xl-context` recipe (ctx 65 536, q8_0/q8_0 KV) for very long inputs on models actually trained for it (Qwen2.5, Llama-3.1, Gemma-4). Memory gate tier-split: the old single 32K–128K band (2.5×) was over-refusing at the low end and could under-refuse at the high end; replaced with `≤65536 → 2.0×` and `≤131072 → 3.0×`. `IdentifyFromArgv` updated so clamped long-context (q8_0 below 32K) still resolves correctly now that xl-context shares the same cache combo. |
 | v1.9.1 | 2026-11-30 | Always-on robustness. (v1.9.0 was tagged but never published: the release workflow named a GitHub runner that had been retired. v1.9.1 is the same code with the workflow fixed.) Fix: `llama-server --version` from llama.cpp v1.x (`version: 1.0.0-dev (build 1, commit …)`) is parsed; before, every `serve` failed at the version probe with a current llama.cpp. Fix: `serve --detach` over a registered-but-not-running service no longer dies with `bootstrap: exit status 5`; `status` shows such a service as `restarting (exit N)`. Fix: detached services are pinned to the concrete llamavm binary instead of the shim. Fix: MTP drafts under an `MTP/` directory are no longer taken for the Q8_0 weights. Fix: `default_port` is honored. New: `serve --host` / `bind_host`, `--ctx`, `--reasoning`, and `-- <llama-server flags>`. Memory gate sized from the model's GGUF header (real KV cache for the ctx and cache type) instead of a ctx-tier multiplier. |
 | v1.9.2 | 2026-11-30 | Hotfix: llama.cpp v1.x removed `--mlock` (`error: invalid argument: --mlock`), so `serve` crash-looped for any model small enough to get it (model size + 4 GB under the usable budget). `serve` now probes `--help` for `--load-mode` and emits `--load-mode mmap+mlock` there; older builds keep `--mlock`. A passthrough `--load-mode` / `-lm` replaces the recipe's copy. |
+| v1.10.0 | 2026-12-26 | Parity with llama.cpp stable v1.2.0 and current nightlies. New: when only the unified `llama` executable is installed (or `LLAMACTL_LLAMA_SERVER_PATH` names one), `serve` runs `llama serve-child`; `llama-server` stays preferred, and `llama serve` is never launched because it hands models to llama.cpp's shared background router, which outlives `stop`. New: `--ple` / `--shard` / `--mmproj` companion files count toward the memory gate. Fix: `serve --draft` failed on every build since b9109 (May 2026), which removed `--ctx-size-draft`; the flag is now passed only to builds that list it, and the draft KV is sized at the main context. Fix: the API key is passed with `--api-key-file` (a 0600 file next to `config.yaml`) so it no longer shows in `ps` or the plist; serve each service again to switch. Fix: Gemma 4 MoE parameter counts come from the tensor sum, and `list` shows one decimal. The context warning names its real source (`--ctx`, recipe context, or draft context). |
 
 ---
 
