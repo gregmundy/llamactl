@@ -169,3 +169,13 @@ func TestParseHelpForCaps_APIKeyFile(t *testing.T) {
 		t.Error("APIKeyFile = true on a build without --api-key-file")
 	}
 }
+
+func TestParseHelpForCaps_LazyMode(t *testing.T) {
+	help := "-lzm,  --lazy-mode MODE                 on-demand reading of certain tensors, for example per-layer embeddings\n"
+	if !parseHelpForCaps(help).LazyMode {
+		t.Error("LazyMode = false on a build that lists -lzm, --lazy-mode")
+	}
+	if parseHelpForCaps("                                        (the --lazy-mode docs)\n").LazyMode {
+		t.Error("LazyMode = true from a description line")
+	}
+}

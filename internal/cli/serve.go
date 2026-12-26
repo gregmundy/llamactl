@@ -326,6 +326,12 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	if err != nil {
 		return err
 	}
+	// Tensors read on demand (--lazy-mode) aren't resident; leave them
+	// out of the gate and of the mlock headroom check below.
+	lazy := planLazy(o.Extra, caps, meta.GGUFPath)
+	fileSize = max(fileSize-lazy.model, 0)
+	companions = max(companions-lazy.companions, 0)
+	sizeGB = max(sizeGB-float64(lazy.model)/(1<<30), 0)
 	reserve := safety.DefaultReserveBytes
 	if d.Config != nil && d.Config.MemoryReserveGiB > 0 {
 		reserve = int64(d.Config.MemoryReserveGiB) << 30
@@ -395,6 +401,9 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	if apiKey == "" && d.Config != nil {
 		apiKey = d.Config.APIKey
 	}
+	lazy.unlockRecipe(argv, o.Extra)
+	lazy.report(d.Stderr, meta.ID)
+	argv = append(argv, lazy.args...)
 	if apiKey != "" {
 		keyArgs, err := apiKeyArgs(d, caps, apiKey)
 		if err != nil {

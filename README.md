@@ -93,6 +93,8 @@ llamactl stop qwen2.5-3b-instruct
 
 The memory gate sizes the KV cache from the context the server will actually get, the model's attention geometry, the cache types and the number of slots. When the GGUF header lacks geometry, it falls back to a file-size estimate.
 
+Gemma 4 E2B/E4B and other models with a per-layer embedding (PLE) table (architectures `gemma4`, `qwen4exp`, `deepseek41`, `hy_v4_flash`) can have that table read from disk on demand instead of held in memory. When `llama-server` lists `--lazy-mode`, `serve` passes `--lazy-mode on` and leaves the table out of the memory gate. It also uses `--load-mode mmap` instead of the recipe's `mmap+mlock`, because llama.cpp's mlock pins the table anyway when other weights follow it in the file. On an M5 with Gemma 4 E2B Q8_0 (4.6 GiB, 2.3 GiB of it the table), resident memory went from 4.9 GiB to 2.6 GiB with no change in generation or prompt speed. Pass `-- --lazy-mode off` (or a `--load-mode` with mlock) to keep the table resident; the gate then counts it. `fit` doesn't probe the server, so it still counts the whole file.
+
 `fit` works before download, so it has no GGUF header. It estimates at `--ctx` (default 8192), capped by the catalog where the repo is known, and uses a fixed 1 GB KV estimate for unknown architectures, which can be low at long contexts.
 
 ## Speculative decoding
