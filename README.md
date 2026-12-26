@@ -204,8 +204,10 @@ By default, llamactl serves unauthenticated. Anyone on your Tailnet can reach th
 ```sh
 llamactl config set api_key sk-your-token-here    # persisted
 export LLAMACTL_API_KEY=sk-your-token-here        # or env var (takes precedence)
-llamactl serve qwen2.5-3b-instruct --detach       # plist embeds --api-key
+llamactl serve qwen2.5-3b-instruct --detach       # server reads the key from a file
 ```
+
+llamactl writes the key to `~/.config/llamactl/server-api-key` (mode 0600) and starts the server with `--api-key-file`, so the key doesn't show up in `ps` output or in the LaunchAgent plist. Serving again rewrites the file, so a changed key takes effect once each service is served again. Builds too old to have `--api-key-file` (before January 2024), and keys with a line break or a leading `#`, are still passed as `--api-key`. Services you served with an earlier llamactl keep `--api-key` in their plist until you serve them again.
 
 Clients then pass `Authorization: Bearer sk-your-token-here`:
 

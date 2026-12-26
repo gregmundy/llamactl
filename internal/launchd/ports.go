@@ -66,7 +66,8 @@ func HasAPIKey(dir, label string) bool {
 	if err != nil {
 		return false
 	}
-	return strings.Contains(string(data), "<string>--api-key</string>")
+	s := string(data)
+	return strings.Contains(s, "<string>--api-key</string>") || strings.Contains(s, "<string>--api-key-file</string>")
 }
 
 // HasPublicBind reports whether the plist for label binds publicly.

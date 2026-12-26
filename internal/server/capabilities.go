@@ -23,6 +23,10 @@ type Capabilities struct {
 	// builds give the draft model the main context size and reject the
 	// flag with "invalid argument".
 	DraftCtx bool
+	// APIKeyFile is true when --help lists `--api-key-file FNAME` (llama.cpp
+	// since January 2024). llamactl then passes the key in a file so it
+	// doesn't appear in `ps` output or the plist.
+	APIKeyFile bool
 }
 
 // parseHelpForCaps extracts capability flags from the combined
@@ -51,6 +55,9 @@ func parseHelpForCaps(help string) Capabilities {
 		}
 		if hasHelpFlag(line, "--ctx-size-draft") {
 			c.DraftCtx = true
+		}
+		if hasHelpFlag(line, "--api-key-file") {
+			c.APIKeyFile = true
 		}
 	}
 	return c
