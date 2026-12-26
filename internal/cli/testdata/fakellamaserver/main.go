@@ -9,6 +9,8 @@ import (
 )
 
 func main() {
+	// Echo argv so tests can check exactly what the child received.
+	fmt.Printf("args: %q\n", os.Args[1:])
 	fmt.Println("loaded model")
 	// Honor --version probe.
 	for _, a := range os.Args[1:] {

@@ -54,22 +54,38 @@ func makeServeDeps(t *testing.T) (*Deps, *fakeLaunchdService, *fakePortAllocator
 }
 
 // fakeResolverPhase3 and fakeProberPhase3 satisfy the Phase 1 interfaces.
-type fakeResolverPhase3 struct{ Path string }
+type fakeResolverPhase3 struct {
+	Path   string
+	Prefix []string
+}
 
 func (f fakeResolverPhase3) Resolve(_ context.Context) (server.Resolution, error) {
-	return server.Resolution{Path: f.Path}, nil
+	return server.Resolution{Path: f.Path, Prefix: f.Prefix}, nil
 }
 
 type fakeProberPhase3 struct {
 	Version server.Version
 	Caps    server.Capabilities
+	// ProbeErr makes Probe fail (a server command that can't report a version).
+	ProbeErr error
+	// Calls, when set, records every invocation probed (Probe and Capabilities).
+	Calls *[]server.Invocation
 }
 
-func (f fakeProberPhase3) Probe(_ context.Context, _ string) (server.Version, error) {
+func (f fakeProberPhase3) Probe(_ context.Context, inv server.Invocation) (server.Version, error) {
+	if f.Calls != nil {
+		*f.Calls = append(*f.Calls, inv)
+	}
+	if f.ProbeErr != nil {
+		return server.Version{}, f.ProbeErr
+	}
 	return f.Version, nil
 }
 
-func (f fakeProberPhase3) Capabilities(_ context.Context, _ string) (server.Capabilities, error) {
+func (f fakeProberPhase3) Capabilities(_ context.Context, inv server.Invocation) (server.Capabilities, error) {
+	if f.Calls != nil {
+		*f.Calls = append(*f.Calls, inv)
+	}
 	return f.Caps, nil
 }
 
@@ -91,7 +107,7 @@ func TestRunServeDetachedHonorsCtxCancel(t *testing.T) {
 
 	start := time.Now()
 	err := runServeDetached(ctx, d, "qwen2.5-7b-instruct",
-		"/opt/homebrew/bin/llama-server", []string{"--port", "8080"},
+		server.Invocation{Path: "/opt/homebrew/bin/llama-server"}, []string{"--port", "8080"},
 		"http://localhost:8080", "balanced")
 	elapsed := time.Since(start)
 
@@ -451,7 +467,7 @@ func TestRunServeDetachedSleepSeam(t *testing.T) {
 	go func() {
 		err := runServeDetached(context.Background(), d,
 			"qwen2.5-7b-instruct",
-			"/opt/homebrew/bin/llama-server",
+			server.Invocation{Path: "/opt/homebrew/bin/llama-server"},
 			[]string{"--port", "8080"},
 			"http://localhost:8080", "balanced")
 		done <- err

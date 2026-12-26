@@ -29,15 +29,17 @@ func (f *fakeResolver) Resolve(_ context.Context) (server.Resolution, error) {
 }
 
 type fakeProber struct {
-	ver server.Version
-	err error
+	ver  server.Version
+	err  error
+	seen []server.Invocation
 }
 
-func (f *fakeProber) Probe(_ context.Context, _ string) (server.Version, error) {
+func (f *fakeProber) Probe(_ context.Context, inv server.Invocation) (server.Version, error) {
+	f.seen = append(f.seen, inv)
 	return f.ver, f.err
 }
 
-func (f *fakeProber) Capabilities(_ context.Context, _ string) (server.Capabilities, error) {
+func (f *fakeProber) Capabilities(_ context.Context, _ server.Invocation) (server.Capabilities, error) {
 	return server.Capabilities{}, nil
 }
 

@@ -5,13 +5,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/gregmundy/llamactl/internal/server"
 )
 
 // RunningService is one llamactl-managed model service entry. The ID is
 // the suffix of the plist Label (i.e. the run-name from `serve --detach`).
-// Args is the full ProgramArguments slice EXCLUDING the binary path at
-// index 0, so callers can pattern-match recipe-identifying flags without
-// special-casing index 0.
+// Args is the ProgramArguments slice EXCLUDING the server command (the
+// binary path at index 0, plus the `serve-child` subcommand of the unified
+// llama executable), so callers can pattern-match recipe-identifying
+// flags without special-casing either shape.
 type RunningService struct {
 	ID   string
 	Port int
@@ -69,9 +72,10 @@ type programArgsDoc struct {
 	} `xml:"dict"`
 }
 
-// extractProgramArguments returns all <string> values in the
-// ProgramArguments <array> except the first (the binary path).
-// Returns nil on parse failure or absence.
+// extractProgramArguments returns the server flags from the
+// ProgramArguments <array>: everything after the binary path and, for
+// the unified llama executable, its serve-child subcommand. Returns nil on
+// parse failure or absence.
 func extractProgramArguments(data []byte) []string {
 	var doc programArgsDoc
 	if err := xml.Unmarshal(data, &doc); err != nil {
@@ -79,11 +83,8 @@ func extractProgramArguments(data []byte) []string {
 	}
 	for _, k := range doc.Dict.Keys {
 		if k == "ProgramArguments" && len(doc.Dict.Arrays) > 0 {
-			args := doc.Dict.Arrays[0].Strings
-			if len(args) <= 1 {
-				return nil
-			}
-			return args[1:]
+			_, flags := server.SplitProgramArguments(doc.Dict.Arrays[0].Strings)
+			return flags
 		}
 	}
 	return nil

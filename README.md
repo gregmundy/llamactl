@@ -34,6 +34,18 @@ Then verify your environment:
 llamactl doctor
 ```
 
+### Which server llamactl runs
+
+Newer llama.cpp builds ship a unified `llama` executable alongside the standalone `llama-server`. With the unified executable, llamactl runs its standalone server, `llama serve-child`, not `llama serve`. Given a model, `llama serve` hands it to a shared background router (and starts one if needed). That router outlives the service, keeps the port after `llamactl stop`, and expects a `model` field in every request, which doesn't fit llamactl's one process per service. `serve-child` is the subcommand the router itself uses for its servers; it runs one server in its own process. It is an upstream internal subcommand, so llamactl prefers `llama-server` whenever one is installed.
+
+llamactl looks for a server in this order:
+
+1. `LLAMACTL_LLAMA_SERVER_PATH`, then `llama_server_path` in `~/.config/llamactl/config.yaml`. Point either at `llama-server`, or at the `llama` executable to run it as `llama serve-child`. Give the executable's path only, without a subcommand. For a `llama` path, llamactl first checks that `llama serve-child --version` reports a llama.cpp version, and refuses with an error if it doesn't, rather than switching to another server.
+2. `llama-server` on `$PATH`, then `~/.llamavm/shims/llama-server`, then Homebrew's `llama.cpp`. If one exists, it is used, even when `llama` is also installed.
+3. Only when no `llama-server` exists: `llama` in the same three places, used if `llama serve-child --version` reports a llama.cpp version.
+
+`llamactl doctor` shows the command it found, e.g. `/opt/homebrew/bin/llama serve-child (via brew --prefix llama.cpp)`.
+
 ## Quick start
 
 ```sh
@@ -181,7 +193,7 @@ llamactl serve <id> --detach --recipe agent --ctx 16384 --host 127.0.0.1,<tailne
 - **One setting at a time.** `--ctx N` and `--reasoning on|off|auto` override the recipe's context size and thinking mode without changing the rest of it.
 - **Anything else goes after `--`.** Those flags are passed to `llama-server` last, so they win, and they are stored in the LaunchAgent so restarts keep them. A recipe flag you repeat there is replaced, not duplicated. Flags llamactl manages itself (`--model`, `--host`, `--port`, `--ctx-size`, `--api-key`, `--model-draft`) are refused with a pointer to the llamactl way to set them.
 - **`--parallel N` splits the context.** With an explicit `--parallel`, each slot gets `ctx / N` tokens. Leave it off unless you need concurrent requests.
-- **The llama.cpp build is pinned.** If `llama-server` comes from llamavm, the LaunchAgent gets the concrete binary (`~/.llamavm/versions/<tag>/bin/llama-server`), not the shim. `llamavm use` won't change a running service; run `serve --detach` again to move it to the new build. If you `llamavm uninstall` that tag, `llamactl doctor` flags the stale plist.
+- **The llama.cpp build is pinned.** If `llama-server` comes from llamavm, the LaunchAgent gets the concrete binary (`~/.llamavm/versions/<tag>/bin/llama-server`), not the shim. The same goes for the unified executable (`~/.llamavm/versions/<tag>/bin/llama` followed by `serve-child`). `llamavm use` won't change a running service; run `serve --detach` again to move it to the new build. If you `llamavm uninstall` that tag, `llamactl doctor` flags the stale plist.
 - **A server that keeps dying shows as `restarting (exit N)`** in `llamactl status`. The reason is in `~/Library/Logs/llamactl/<name>.log`. Serving the same name again replaces it.
 - **LaunchAgents need a logged-in user.** After a reboot nothing runs until that user logs in; with FileVault on, automatic login is unavailable.
 
@@ -303,7 +315,7 @@ Response shape:
 
 | Variable | Effect |
 | --- | --- |
-| `LLAMACTL_LLAMA_SERVER_PATH` | Override `llama-server` discovery |
+| `LLAMACTL_LLAMA_SERVER_PATH` | Override server discovery: a `llama-server` path, or a `llama` path to run `llama serve-child` |
 | `LLAMACTL_ALLOW_VM` | Permit running in a VM without Metal passthrough (not recommended) |
 | `LLAMACTL_API_KEY` | API token for the server; takes precedence over `config set api_key` |
 | `HF_TOKEN` / `LLAMACTL_HF_TOKEN` | HuggingFace bearer token. Useful if you hit anonymous rate limits. |

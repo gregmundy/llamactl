@@ -274,8 +274,17 @@ func TestIntegrationPhase25AddHFPath(t *testing.T) {
 
 func buildFakeLlamaServer(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
-	out := filepath.Join(dir, "llama-server")
+	return buildFakeServerAs(t, t.TempDir(), "llama-server")
+}
+
+// buildFakeServerAs builds the fake server into dir under name (e.g. the
+// unified "llama").
+func buildFakeServerAs(t *testing.T, dir, name string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, name)
 	cmd := exec.Command("go", "build", "-o", out, "./testdata/fakellamaserver")
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -440,5 +449,82 @@ func TestIntegrationPhase4ForegroundGracefulShutdown(t *testing.T) {
 	}
 	if !bytes.Contains(data, []byte("shutting down")) {
 		t.Errorf("log missing 'shutting down' — SIGTERM may not have been delivered\nlog:\n%s", data)
+	}
+}
+
+// A foreground `llama serve-child` runs the executable with "serve-child" as its own
+// first argument, followed by the server flags, even from a directory
+// whose path has spaces.
+func TestIntegrationForegroundUnifiedServeArgv(t *testing.T) {
+	tmp := t.TempDir()
+	store := models.NewFileStore(filepath.Join(tmp, "models"))
+	_ = store.Put(context.Background(), models.Metadata{
+		ID:        "fake-tiny",
+		Quant:     models.Q4_K_M,
+		Repo:      "fake/fake",
+		GGUFPath:  filepath.Join(tmp, "model.gguf"),
+		SizeBytes: 1000,
+		ParamsB:   1,
+		Arch:      models.ArchQwen25,
+		AddedAt:   fakeNow(),
+	})
+	_ = os.WriteFile(filepath.Join(tmp, "model.gguf"), []byte("xxx"), 0o644)
+
+	fakeBin := buildFakeServerAs(t, filepath.Join(tmp, "My Tools", "bin"), "llama")
+	logsDir := filepath.Join(tmp, "Logs")
+	d := &Deps{
+		HardwareDetector: fakeHardwareDetector{Info: hardware.Info{RAMBytes: 16 * (1 << 30)}},
+		HardwareJSONPath: filepath.Join(tmp, "hardware.json"),
+		ServerResolver:   fakeResolverPhase3{Path: fakeBin, Prefix: []string{"serve-child"}},
+		ServerProber:     fakeProberPhase3{Version: server.Version{Semver: "1.2.0-dev"}, Caps: server.Capabilities{FlashAttnTristate: true}},
+		ModelStore:       store,
+		LaunchdService:   &fakeLaunchdService{},
+		PortAllocator:    proc.Allocator{},
+		ProcInspector:    &fakeProcInspector{},
+		TokRateReader:    &fakeTokRateReader{},
+		RunningSetProbe:  &fakeRunningSetProbe{},
+		LaunchAgentsDir:  filepath.Join(tmp, "LaunchAgents"),
+		LogsDir:          logsDir,
+		Now:              fakeNow,
+		FS:               OSFileSystem{},
+		Stdout:           io.Discard,
+		Stderr:           io.Discard,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	var stdout bytes.Buffer
+	go func() {
+		d.Stdout = &stdout
+		root := NewRoot(d, "test")
+		root.SetArgs([]string{"serve", "fake-tiny"})
+		root.SetOut(io.Discard)
+		root.SetErr(io.Discard)
+		done <- root.ExecuteContext(ctx)
+	}()
+
+	logPath := filepath.Join(logsDir, "fake-tiny.log")
+	var data []byte
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		data, _ = os.ReadFile(logPath)
+		if bytes.Contains(data, []byte("loaded model")) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not return within 10s of context cancel")
+	}
+
+	if !bytes.Contains(data, []byte(`args: ["serve-child" "--model" `)) {
+		t.Errorf("child argv should start with serve-child then --model; log:\n%s", data)
+	}
+	if bytes.Count(data, []byte(`"serve-child"`)) != 1 {
+		t.Errorf("serve-child should appear exactly once in argv; log:\n%s", data)
 	}
 }
