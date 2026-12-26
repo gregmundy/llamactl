@@ -278,13 +278,18 @@ func TestServeDetachedDoesNotSkipOwnPort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
-	if len(alloc.Skipped) != 1 {
-		t.Fatalf("allocator called %d times, want 1", len(alloc.Skipped))
-	}
-	for _, p := range alloc.Skipped[0] {
-		if p == 8080 {
-			t.Errorf("own port 8080 should NOT be in skip list; got %v", alloc.Skipped[0])
+	// The running service's own port is kept without probing (see
+	// TestServeReserveKeepsItsOwnPort); if the allocator is consulted,
+	// the port must not be in its skip list.
+	for _, skip := range alloc.Skipped {
+		for _, p := range skip {
+			if p == 8080 {
+				t.Errorf("own port 8080 should NOT be in skip list; got %v", skip)
+			}
 		}
+	}
+	if v, _ := flagValue(plistArgv(t, d, "qwen2.5-7b-instruct"), "--port"); v != "8080" {
+		t.Errorf("--port = %s, want the service's own 8080", v)
 	}
 }
 
