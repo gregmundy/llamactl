@@ -309,6 +309,12 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 			return fmt.Errorf("%w: cannot estimate main model weight size", ErrUserError)
 		}
 	}
+	// Companion weights passed through (--ple/--shard, --mmproj) load
+	// next to the model; size them or refuse before the gate runs.
+	companions, err := companionBytes(o.Extra, meta.GGUFPath, resolution.Path, caps, detach)
+	if err != nil {
+		return err
+	}
 	reserve := safety.DefaultReserveBytes
 	if d.Config != nil && d.Config.MemoryReserveGiB > 0 {
 		reserve = int64(d.Config.MemoryReserveGiB) << 30
@@ -318,15 +324,16 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 		fmt.Fprintf(d.Stderr, "llamactl: KV geometry unavailable, using file-size estimate at ctx=%d\n", effectiveCtx)
 	}
 	decision := safety.CheckServe(ctx, d.RunningSetProbe, safety.ServeRequest{
-		ModelID:      meta.ID,
-		DraftBytes:   draftBytes,
-		FileSize:     fileSize,
-		Arch:         meta.Arch,
-		Ctx:          effectiveCtx,
-		KVBytes:      kvBytes,
-		Memsize:      int64(hw.RAMBytes),
-		ReserveBytes: reserve,
-		Force:        force,
+		ModelID:        meta.ID,
+		DraftBytes:     draftBytes,
+		CompanionBytes: companions,
+		FileSize:       fileSize,
+		Arch:           meta.Arch,
+		Ctx:            effectiveCtx,
+		KVBytes:        kvBytes,
+		Memsize:        int64(hw.RAMBytes),
+		ReserveBytes:   reserve,
+		Force:          force,
 	})
 	if !decision.Allow {
 		return fmt.Errorf("%w: %s\n%s", ErrUserError, decision.Reason, decision.Suggestion)

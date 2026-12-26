@@ -229,3 +229,48 @@ func TestCheckServe_KVBytesStillRefusesWhenOverBudget(t *testing.T) {
 		}
 	}
 }
+
+// Companion weights (--ple/--shard tables, --mmproj projectors) load next
+// to the model and count at their file size. A model that fits alone is
+// refused once a companion pushes it over, on 24 and 48 GiB hosts, and
+// --force still overrides with the breakdown preserved.
+func TestCheckServe_CompanionBytes(t *testing.T) {
+	const MiB = int64(1) << 20
+	for _, mem := range []int64{24 * GiB, 48 * GiB} {
+		budget := MemoryBudget(mem, DefaultReserveBytes)
+		req := ServeRequest{
+			ModelID: "qwen4-exp", FileSize: 6 * GiB, KVBytes: 1 * GiB, Ctx: 16384,
+			Memsize: mem, ReserveBytes: DefaultReserveBytes,
+		}
+		est := LoadEstimateWithKV(req.FileSize, req.KVBytes)
+		req.CompanionBytes = 3 * GiB
+		running := fakeRunning{runs: []Run{{ID: "other", RSS: budget - est - req.CompanionBytes + 1}}}
+
+		got := CheckServe(context.Background(), running, req)
+		if got.Allow {
+			t.Fatalf("%d GiB: companion one byte over budget was allowed", mem/GiB)
+		}
+		for _, want := range []string{"companions", "3.0 GiB", "this model"} {
+			if !strings.Contains(got.Reason, want) {
+				t.Errorf("%d GiB: Reason missing %q:\n%s", mem/GiB, want, got.Reason)
+			}
+		}
+		// The "this model" line must not double-count the companion.
+		if !strings.Contains(got.Reason, "6.0 GiB file") {
+			t.Errorf("%d GiB: model line should still show its own file:\n%s", mem/GiB, got.Reason)
+		}
+
+		running.runs[0].RSS--
+		if got := CheckServe(context.Background(), running, req); !got.Allow {
+			t.Errorf("%d GiB: exactly at budget should be allowed:\n%s", mem/GiB, got.Reason)
+		}
+		running.runs[0].RSS += 1 + 512*MiB
+		req.Force = true
+		if got := CheckServe(context.Background(), running, req); !got.Allow || !strings.Contains(got.Reason, "companions") {
+			t.Errorf("%d GiB: --force should allow with the breakdown, got %+v", mem/GiB, got)
+		}
+	}
+	if got := CheckServe(context.Background(), fakeRunning{}, ServeRequest{FileSize: GiB, CompanionBytes: -1, Memsize: 48 * GiB}); got.Allow {
+		t.Error("negative companion size must not be allowed")
+	}
+}

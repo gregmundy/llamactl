@@ -192,6 +192,8 @@ RECOMMENDED  REPO                                                  QUANT  SIZE  
 - `--json` — emit JSON instead of the human table
 - `--speculative` — list installed draft candidates for the named main model (see §9)
 
+**Auxiliary files:** vision projectors (`mmproj`), multi-token-prediction drafts (`mtp-`, or under `MTP/`) and per-layer embedding tables (`ple-`) are never ranked. Backbones exported without their embedding table (`no-ple-`) are left out too, with a note on stderr: they only run with a `ple-` table passed via `--ple`, and their own size understates what they need.
+
 ### 4.5 `llamactl fit --speculative <main-model>`
 
 Discovery surface for speculative decoding. Lists installed models compatible as drafts for the named main model.
@@ -228,6 +230,8 @@ installed qwen2.5-3b-instruct (Q5_K_M, 2.3 GiB) ->
 **Flags:**
 - `--quant <name>` — override automatic quant selection. Any quant string the repo actually ships is accepted, including community dynamic quants like `Q3_K_XL`, `Q8_K_XL`, `IQ3_XXS`. If the named quant isn't in the repo, the error lists the actual available siblings. (Llamactl's *automatic* selection — when `--quant` is omitted — picks from `Q5_K_M`, `Q4_K_M`, `Q4_K_S`, `IQ4_XS`, `IQ3_M`, `IQ3_XS`, `Q2_K` in descending quality order; see §10.)
 - `--ctx <int>` — target context size for quant calculation (default 8192)
+
+**Auxiliary files:** `--quant` never matches a vision projector (`mmproj`), MTP draft (`mtp-`, `MTP/`) or per-layer embedding table (`ple-`). A backbone exported without its embedding table (`no-ple-`) is skipped in favor of a self-contained file of the same quant; when it is the only match, `add` refuses and names the repo's `ple-` tables, since it installs single-file models only.
 
 **SHA dedupe:** if the same GGUF (matching SHA256) is already on disk at the canonical path, `add` skips the download and only writes the metadata.
 
@@ -311,6 +315,7 @@ llamactl serve qwen3-8b --recipe agent --ctx 16384 --detach -- --cache-reuse 256
 - A recipe flag repeated after `--` (in any spelling, e.g. `-ctk` for `--cache-type-k`) replaces the recipe's copy; the plist carries one value.
 - Flags llamactl sets itself and reads back from the plist are refused: `--model`/`-m`, `--host`, `--port`, `--ctx-size`/`-c`, `--api-key`, `--api-key-file`, `--model-draft`. The error names the llamactl flag or config key to use instead.
 - With an explicit `--parallel N`, llama-server gives each slot `ctx / N` tokens. Without it, the default 4 slots share one context.
+- Companion weights: `--ple`/`--shard` (extra GGUF files such as a per-layer embedding table, comma separated or repeated) and `--mmproj`/`-mm` (a vision projector) are passed through unchanged, and the memory gate adds each file's size on disk (§15). Each file must exist and be a readable GGUF; a `--ple`/`--shard` file must name the same architecture as the model. With `--detach` the paths must be absolute. `--ple`/`--shard` are refused when the resolved llama-server's `--help` doesn't list them, and `--mmproj-url` is refused because the file can't be sized before launch. A PLE table that replaces one already inside the model is counted on top of it, so the estimate errs high.
 
 **llamavm pinning.** When `llama-server` resolves to a llamavm shim, `serve --detach` writes the concrete binary (`~/.llamavm/versions/<tag>/bin/llama-server`) into the LaunchAgent and prints the pinned tag. A shim re-picks its version every time it starts, which for a `KeepAlive` service would mean `llamavm use` silently changing the running build at the next restart. To move a service to a new build, `llamavm use <tag>` and serve it again. If the active llamavm version isn't installed, `serve --detach` fails with a message naming it instead of registering a service that can only crash-loop. Foreground `serve` still goes through the shim.
 
@@ -966,6 +971,8 @@ file size + KV cache + runtime overhead        runtime = max(512 MiB, 8% of file
 These figures match llama-server's own `KV buffer size` log lines exactly for the models they were checked against (Gemma 4 12B, Qwen3 0.6B), and the total stays within 2% above llama-server's memory breakdown for Gemma 4 12B. A `q8_0` cache (the `long-context` recipe, or `-- -ctk q8_0 -ctv q8_0`) is charged about half of `f16`. `go run ./cmd/gguf-inspect <file.gguf>` prints the KV sizes llamactl computes.
 
 If the header can't be read or has no attention keys, the gate falls back to file size × a context tier (×1.5 to 8K, ×1.8 to 32K, ×2.0 to 64K, ×3.0 to 128K, ×3.5 above), which over-estimates on purpose.
+
+Companion files passed after `--` (`--ple`/`--shard`, `--mmproj`) are added at their size on disk and shown on a `companions` line; files that can't be sized are refused rather than counted as zero (§4.9, passthrough flags).
 
 `fit` and the automatic quant choice in `add` use a separate, more conservative budget (GPU-addressable memory minus 6 GB), so on a small Mac they can call a quant too big that `serve` will run. Pass `--quant` to `add` in that case.
 
