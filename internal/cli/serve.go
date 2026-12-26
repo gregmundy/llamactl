@@ -346,7 +346,7 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	if detach {
 		replacing = name
 	}
-	decision := safety.CheckServe(ctx, d.RunningSetProbe, safety.ServeRequest{
+	gateReq := safety.ServeRequest{
 		ModelID:        meta.ID,
 		DraftBytes:     draftBytes,
 		CompanionBytes: companions,
@@ -358,7 +358,16 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 		Memsize:        int64(hw.RAMBytes),
 		ReserveBytes:   reserve,
 		Force:          force,
-	})
+	}
+	// llama-server's prompt cache (--cache-ram) grows in host memory as
+	// clients talk to it; cap it at what the budget has left and count it.
+	var cacheRoom int64
+	if caps.CacheRAM {
+		cacheRoom = safety.PromptCacheRoom(ctx, d.RunningSetProbe, gateReq)
+	}
+	promptCache := planPromptCache(o.Extra, caps, cacheRoom)
+	gateReq.PromptCacheBytes = promptCache.bytes
+	decision := safety.CheckServe(ctx, d.RunningSetProbe, gateReq)
 	if !decision.Allow {
 		return fmt.Errorf("%w: %s\n%s", ErrUserError, decision.Reason, decision.Suggestion)
 	}
@@ -422,6 +431,8 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	lazy.unlockRecipe(argv, o.Extra)
 	lazy.report(d.Stderr, meta.ID)
 	argv = append(argv, lazy.args...)
+	promptCache.report(d.Stderr)
+	argv = append(argv, promptCache.args...)
 	if apiKey != "" {
 		keyArgs, err := apiKeyArgs(d, caps, apiKey)
 		if err != nil {

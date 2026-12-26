@@ -179,3 +179,13 @@ func TestParseHelpForCaps_LazyMode(t *testing.T) {
 		t.Error("LazyMode = true from a description line")
 	}
 }
+
+func TestParseHelpForCaps_CacheRAM(t *testing.T) {
+	help := "-cram, --cache-ram N                    set the maximum cache size in MiB (default: 8192, 0 for decision\n"
+	if !parseHelpForCaps(help).CacheRAM {
+		t.Error("CacheRAM = false on a build that lists -cram, --cache-ram")
+	}
+	if parseHelpForCaps("                                        (see --cache-ram)\n").CacheRAM {
+		t.Error("CacheRAM = true from a description line")
+	}
+}
