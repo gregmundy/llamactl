@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"testing"
 )
@@ -93,4 +94,36 @@ func contains(args []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// A service started as `llama serve-child` reports only the server flags in
+// Args, the same as a llama-server service, so recipe identification
+// and port parsing don't see the subcommand.
+func TestListRunningServices_UnifiedServeStripsSubcommand(t *testing.T) {
+	dir := t.TempDir()
+	body, err := Render(PlistSpec{
+		Label:       "com.llamactl.qwen3-8b",
+		LlamaServer: "/Users/me/.llamavm/versions/b13718/bin/llama",
+		Prefix:      []string{"serve-child"},
+		Args:        []string{"--model", "/m.gguf", "--port", "8084", "--ctx-size", "8192"},
+		LogPath:     "/log",
+		WorkingDir:  "/home",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "com.llamactl.qwen3-8b.plist"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ListRunningServices(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "qwen3-8b" || got[0].Port != 8084 {
+		t.Fatalf("got %+v", got)
+	}
+	want := []string{"--model", "/m.gguf", "--port", "8084", "--ctx-size", "8192"}
+	if !reflect.DeepEqual(got[0].Args, want) {
+		t.Errorf("Args = %q, want %q", got[0].Args, want)
+	}
 }

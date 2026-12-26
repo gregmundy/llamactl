@@ -192,33 +192,44 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUserError, err)
 	}
+	// inv is the server command: llama-server, or the unified `llama
+	// serve-child`. Its executable and prefix stay separate argv elements
+	// all the way to exec and the plist.
+	inv := resolution.Invocation()
 	// A detached service must run a fixed binary, not a llamavm shim
-	// that re-picks its version on every launchd restart.
+	// that re-picks its version on every launchd restart. Pinning swaps
+	// the executable and keeps the prefix.
 	if detach {
 		home, err := userHome(d)
 		if err != nil {
 			return fmt.Errorf("home dir: %w", err)
 		}
-		pin, isShim, err := server.PinLlamavmShim(resolution.Path, home)
+		pin, isShim, err := server.PinLlamavmShim(inv.Path, home)
 		if err != nil {
 			return fmt.Errorf("%w: %v; run `llamavm use <installed tag>` or `llamavm install latest`, then serve again",
 				ErrUserError, err)
 		}
 		if isShim {
-			resolution.Path = pin.Binary
-			fmt.Fprintf(d.Stdout, "llama-server pinned to llamavm %s; `llamavm use` won't change this service until you serve it again\n", pin.Tag)
+			inv.Path = pin.Binary
+			fmt.Fprintf(d.Stdout, "%s pinned to llamavm %s; `llamavm use` won't change this service until you serve it again\n", inv.Name(), pin.Tag)
 		}
 	}
-	ver, err := d.ServerProber.Probe(ctx, resolution.Path)
+	// Never launch `llama serve`: it hands the model to llama.cpp's shared
+	// background router, which outlives the service (see
+	// server.UnifiedServeCommand).
+	if err := inv.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrUserError, err)
+	}
+	ver, err := d.ServerProber.Probe(ctx, inv)
 	if err != nil {
-		return fmt.Errorf("probe llama-server: %w", err)
+		return fmt.Errorf("probe %s: %w", inv.Name(), err)
 	}
 	if !ver.AtLeast(MinLlamaServerBuild) {
-		return fmt.Errorf("%w: llama-server at %s (build %d) below minimum supported build %d",
-			ErrUserError, resolution.Path, ver.Build, MinLlamaServerBuild)
+		return fmt.Errorf("%w: %s (build %d) below minimum supported build %d",
+			ErrUserError, inv, ver.Build, MinLlamaServerBuild)
 	}
 
-	caps, err := d.ServerProber.Capabilities(ctx, resolution.Path)
+	caps, err := d.ServerProber.Capabilities(ctx, inv)
 	if err != nil {
 		// Capabilities probe failed — log and assume legacy syntax.
 		fmt.Fprintf(d.Stderr, "llamactl: warning: capability probe failed (%v); assuming legacy syntax\n", err)
@@ -416,9 +427,9 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 
 	endpoint := fmt.Sprintf("http://%s:%d", endpointHost(bindHost), chosen)
 	if detach {
-		return runServeDetached(ctx, d, name, resolution.Path, argv, endpoint, recipe.Name)
+		return runServeDetached(ctx, d, name, inv, argv, endpoint, recipe.Name)
 	}
-	return runServeForeground(ctx, d, name, resolution.Path, argv, endpoint, recipe.Name)
+	return runServeForeground(ctx, d, name, inv, argv, endpoint, recipe.Name)
 }
 
 // defaultServerSlots is llama-server's slot count when --parallel isn't
@@ -460,7 +471,13 @@ func userHome(d *Deps) (string, error) {
 	return os.UserHomeDir()
 }
 
-func runServeForeground(ctx context.Context, d *Deps, name, llamaServer string, argv []string, endpoint, recipeName string) error {
+// runServeForeground runs the server command in the foreground. argv is
+// the server flags; the invocation's prefix (serve-child, for the unified
+// llama) goes before them as separate arguments.
+func runServeForeground(ctx context.Context, d *Deps, name string, inv server.Invocation, argv []string, endpoint, recipeName string) error {
+	if err := inv.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrUserError, err)
+	}
 	if err := os.MkdirAll(d.LogsDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir logs: %w", err)
 	}
@@ -475,9 +492,9 @@ func runServeForeground(ctx context.Context, d *Deps, name, llamaServer string, 
 	}
 	defer logFile.Close()
 
-	fmt.Fprintf(d.Stdout, "starting llama-server (recipe=%s, endpoint %s)…\n", recipeName, endpoint)
+	fmt.Fprintf(d.Stdout, "starting %s (recipe=%s, endpoint %s)…\n", inv.Name(), recipeName, endpoint)
 
-	cmd := exec.CommandContext(ctx, llamaServer, argv...)
+	cmd := exec.CommandContext(ctx, inv.Path, inv.Args(argv...)...)
 	// Override the default Cancel (SIGKILL) with SIGTERM + 5s grace.
 	// llama-server flushes Metal state on SIGTERM in well under that.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
@@ -487,7 +504,10 @@ func runServeForeground(ctx context.Context, d *Deps, name, llamaServer string, 
 	return cmd.Run()
 }
 
-func runServeDetached(ctx context.Context, d *Deps, name, llamaServer string, argv []string, endpoint, recipeName string) error {
+func runServeDetached(ctx context.Context, d *Deps, name string, inv server.Invocation, argv []string, endpoint, recipeName string) error {
+	if err := inv.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrUserError, err)
+	}
 	label := "com.llamactl." + name
 	if err := os.MkdirAll(d.LaunchAgentsDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir LaunchAgents: %w", err)
@@ -508,7 +528,8 @@ func runServeDetached(ctx context.Context, d *Deps, name, llamaServer string, ar
 	}
 	spec := launchd.PlistSpec{
 		Label:       label,
-		LlamaServer: llamaServer,
+		LlamaServer: inv.Path,
+		Prefix:      inv.Prefix,
 		Args:        argv,
 		LogPath:     logPath,
 		WorkingDir:  home,

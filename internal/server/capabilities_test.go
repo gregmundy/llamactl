@@ -53,7 +53,7 @@ func TestProberCapabilitiesParsesAndCaches(t *testing.T) {
 	}}
 	p := &Prober{Runner: r}
 
-	caps, err := p.Capabilities(context.Background(), path)
+	caps, err := p.Capabilities(context.Background(), Invocation{Path: path})
 	if err != nil {
 		t.Fatalf("Capabilities: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestProberCapabilitiesParsesAndCaches(t *testing.T) {
 	}
 
 	// Second call: should be cached, no extra runner invocation.
-	_, _ = p.Capabilities(context.Background(), path)
+	_, _ = p.Capabilities(context.Background(), Invocation{Path: path})
 	if len(r.Calls) != 1 {
 		t.Errorf("after 2nd call, calls = %d, want 1 (cache miss)", len(r.Calls))
 	}
@@ -77,7 +77,7 @@ func TestProberCapabilitiesRunnerError(t *testing.T) {
 		path + " --help": errors.New("boom"),
 	}}
 	p := &Prober{Runner: r}
-	_, err := p.Capabilities(context.Background(), path)
+	_, err := p.Capabilities(context.Background(), Invocation{Path: path})
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("err = %v, want wraps 'boom'", err)
 	}

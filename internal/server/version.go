@@ -1,7 +1,8 @@
-// Package server resolves and probes the llama-server binary. The resolver
-// follows PRD §4 discovery order; the probe runs `llama-server --version`
-// once and caches the parsed output. Both are constructed in main.go and
-// passed to cli via narrow interfaces.
+// Package server resolves and probes llama.cpp's HTTP server command:
+// legacy `llama-server`, or `llama serve-child` from the unified
+// executable. The resolver follows PRD §4 discovery order; the probe runs
+// `--version` once per invocation and caches the parsed output. Both are
+// constructed in main.go and passed to cli via narrow interfaces.
 package server
 
 import (

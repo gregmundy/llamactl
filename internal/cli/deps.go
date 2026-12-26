@@ -24,15 +24,17 @@ type HardwareDetector interface {
 	Detect(ctx context.Context) (hardware.Info, error)
 }
 
-// ServerResolver locates the llama-server binary.
+// ServerResolver locates the server command: llama-server, or the
+// unified `llama serve-child`.
 type ServerResolver interface {
 	Resolve(ctx context.Context) (server.Resolution, error)
 }
 
-// ServerProber runs `llama-server --version` / `--help` and caches results.
+// ServerProber runs the server command's `--version` / `--help` and
+// caches results per invocation (executable plus prefix).
 type ServerProber interface {
-	Probe(ctx context.Context, path string) (server.Version, error)
-	Capabilities(ctx context.Context, path string) (server.Capabilities, error)
+	Probe(ctx context.Context, inv server.Invocation) (server.Version, error)
+	Capabilities(ctx context.Context, inv server.Invocation) (server.Capabilities, error)
 }
 
 // HFClient is the HuggingFace API + bytes seam.

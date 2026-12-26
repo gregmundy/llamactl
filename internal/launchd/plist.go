@@ -12,7 +12,8 @@ import (
 // All other plist contents are fixed by the template.
 type PlistSpec struct {
 	Label       string   // e.g. "com.llamactl.qwen2.5-7b-instruct"
-	LlamaServer string   // absolute path to the resolved llama-server binary
+	LlamaServer string   // absolute path to the server executable (llama-server, or the unified llama)
+	Prefix      []string // argv between LlamaServer and Args: ["serve-child"] for the unified llama, else empty
 	Args        []string // argv from recipes.FlagsFor (NOT including LlamaServer itself)
 	LogPath     string   // ~/Library/Logs/llamactl/<id>.log
 	WorkingDir  string   // user home
@@ -27,7 +28,8 @@ const plistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
   <key>ProgramArguments</key>
   <array>
     <string>{{xml .LlamaServer}}</string>
-{{range .Args}}    <string>{{xml .}}</string>
+{{range .Prefix}}    <string>{{xml .}}</string>
+{{end}}{{range .Args}}    <string>{{xml .}}</string>
 {{end}}  </array>
   <key>RunAtLoad</key>
   <true/>

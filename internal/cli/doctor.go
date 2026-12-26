@@ -217,7 +217,7 @@ func llamaServerResolvesCheck(deps *Deps) doctorCheck {
 				}
 				return false, err.Error()
 			}
-			return true, fmt.Sprintf("%s (via %s)", res.Path, res.Source)
+			return true, fmt.Sprintf("%s (via %s)", res.Invocation(), res.Source)
 		},
 	}
 }
@@ -233,7 +233,7 @@ func llamaServerVersionCheck(deps *Deps) doctorCheck {
 				// just note the skip so the transcript is honest.
 				return true, "skipped (resolver did not locate llama-server)"
 			}
-			v, err := deps.ServerProber.Probe(ctx, res.Path)
+			v, err := deps.ServerProber.Probe(ctx, res.Invocation())
 			if err != nil {
 				return false, "could not probe --version: " + err.Error()
 			}
