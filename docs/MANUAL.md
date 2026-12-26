@@ -827,7 +827,7 @@ Llamactl validates the pair before launching:
 - Combined RAM exceeds budget → `ErrUserError` exit 2 with shortfall
 - Ratio outside 5–15× → stderr warning, serve continues
 
-Detached services embed `--model-draft` and `--ctx-size-draft` in the plist, so the pairing persists across reboots. Re-running `serve --detach` without `--draft` clears the pairing.
+Detached services embed `--model-draft` in the plist, so the pairing persists across reboots. Re-running `serve --detach` without `--draft` clears the pairing. llama.cpp b9109 and later (every v1.x release) run the draft at the main context size, so llamactl sizes the draft's KV cache there; on older builds that still accept `--ctx-size-draft`, llamactl also passes a draft context capped at the draft's trained length.
 
 ### Caveats
 

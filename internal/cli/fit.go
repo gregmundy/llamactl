@@ -443,7 +443,10 @@ func runFitSpeculativeAtContext(ctx context.Context, d *Deps, mainID string, lim
 		if candidate.Arch != mainMeta.Arch {
 			continue
 		}
-		draftCtx, draftLayout := selectLocalContext(d.Stderr, candidate, mainCtx, true, "draft context")
+		// fit doesn't probe the server, so size the draft as current
+		// llama.cpp runs it: at the main context. Older builds that take
+		// --ctx-size-draft never use more than that.
+		draftCtx, draftLayout := draftContext(d.Stderr, candidate, mainCtx, false)
 		verdict := models.SpeculativePairAtContext(mainModel, draftModel, hw, mainCtx, draftCtx)
 		draftBytes, loadErr := draftLoad(d.Stderr, candidate, draftCtx, draftLayout, nil)
 		if loadErr != nil {

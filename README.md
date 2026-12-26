@@ -123,7 +123,7 @@ llamactl serve qwen2.5-32b-instruct --draft qwen2.5-3b-instruct
 
 The draft must already be installed. Mismatched architectures are refused (tokenizers diverge across families). Size ratios outside 5-15× warn but proceed.
 
-Detached serves (`--detach`) embed `--model-draft` and `--ctx-size-draft` in the LaunchAgent plist, so the pairing persists across reboots. Re-running `serve --detach` without `--draft` clears the pairing.
+Detached serves (`--detach`) embed `--model-draft` in the LaunchAgent plist, so the pairing persists across reboots. Re-running `serve --detach` without `--draft` clears the pairing. llama.cpp b9109 and later (every v1.x release) run the draft at the main context size, so llamactl sizes the draft's KV cache there; on older builds that still accept `--ctx-size-draft`, llamactl also passes a draft context capped at the draft's trained length.
 
 ### Caveats
 

@@ -69,6 +69,18 @@ func selectLocalContext(w io.Writer, meta models.Metadata, request int, draft bo
 	return chosen, header.KV
 }
 
+// draftContext returns the context the server gives a draft model. Builds
+// that still list --ctx-size-draft (before llama.cpp b9109) take a separate
+// draft context, capped like the main one. Later builds always run the draft
+// at the main context, so the draft KV is sized there.
+func draftContext(w io.Writer, meta models.Metadata, mainCtx int, separate bool) (int, gguf.KVLayout) {
+	if separate {
+		return selectLocalContext(w, meta, mainCtx, true, "draft context")
+	}
+	header, _ := gguf.ReadHeader(meta.GGUFPath)
+	return mainCtx, header.KV
+}
+
 // installedSize prefers the actual weights over potentially stale store metadata.
 func installedSize(meta models.Metadata) int64 {
 	if fi, err := os.Stat(meta.GGUFPath); err == nil {

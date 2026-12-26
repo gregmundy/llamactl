@@ -140,3 +140,21 @@ func TestParseHelpForCaps_Shard(t *testing.T) {
 		t.Error("Shard = true on a build without a --shard definition line")
 	}
 }
+
+func TestParseHelpForCaps_DraftCtx(t *testing.T) {
+	// Help lines as printed by builds before and after b9109.
+	older := "-cd,   --ctx-size-draft N               size of the prompt context for the draft model (default: 0, 0 = loaded\n" +
+		"                                        from model)\n"
+	if !parseHelpForCaps(older).DraftCtx {
+		t.Error("DraftCtx = false on a build that lists -cd, --ctx-size-draft")
+	}
+	aliased := "--spec-draft-ctx-size, -cd, --ctx-size-draft N size of the prompt context for the draft model\n"
+	if !parseHelpForCaps(aliased).DraftCtx {
+		t.Error("DraftCtx = false on a build that lists --spec-draft-ctx-size, -cd, --ctx-size-draft")
+	}
+	current := "--spec-draft-n-ubatch N                 physical maximum batch size of the draft context\n" +
+		"-md,   --model-draft FNAME              draft model for speculative decoding\n"
+	if parseHelpForCaps(current).DraftCtx {
+		t.Error("DraftCtx = true on a build without --ctx-size-draft")
+	}
+}
