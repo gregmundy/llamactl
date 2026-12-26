@@ -287,7 +287,7 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 				ErrUserError, draftID, draftID)
 		}
 		var draftLayout gguf.KVLayout
-		draftCtx, draftLayout = selectLocalContext(d.Stderr, draftMeta, effectiveCtx, true, "draft context")
+		draftCtx, draftLayout = draftContext(d.Stderr, draftMeta, effectiveCtx, caps.DraftCtx)
 		draftModel := models.Model{
 			ID: draftMeta.ID, HFRepo: draftMeta.Repo, Arch: draftMeta.Arch,
 			ParamsB: draftMeta.ParamsB,
@@ -402,7 +402,9 @@ func runServe(ctx context.Context, d *Deps, o serveOpts) error {
 	// Phase 6b: append speculative-decoding args when --draft was set + validated.
 	if hasDraft {
 		argv = append(argv, "--model-draft", draftMeta.GGUFPath)
-		argv = append(argv, "--ctx-size-draft", fmt.Sprintf("%d", draftCtx))
+		if caps.DraftCtx {
+			argv = append(argv, "--ctx-size-draft", fmt.Sprintf("%d", draftCtx))
+		}
 	}
 
 	if hasDraft {

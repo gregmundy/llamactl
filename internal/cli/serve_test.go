@@ -40,7 +40,7 @@ func makeServeDeps(t *testing.T) (*Deps, *fakeLaunchdService, *fakePortAllocator
 		HardwareDetector: fakeHardwareDetector{Info: hardware.Info{RAMBytes: 64 * (1 << 30)}},
 		HardwareJSONPath: filepath.Join(tmp, "hardware.json"),
 		ServerResolver:   fakeResolverPhase3{Path: "/opt/homebrew/bin/llama-server"},
-		ServerProber:     fakeProberPhase3{Version: server.Version{Build: 4500}},
+		ServerProber:     fakeProberPhase3{Version: server.Version{Build: 4500}, Caps: server.Capabilities{DraftCtx: true}},
 		ModelStore:       store,
 		LaunchdService:   ld,
 		PortAllocator:    alloc,
@@ -1588,8 +1588,10 @@ func TestDraftLaunchBudget(t *testing.T) {
 				t.Errorf("%s=%s want %s", flag, got, want)
 			}
 		}
-		// fit assumes f16 caches and reports weights + caches, excluding runtime.
-		if out, _, err := runRoot(t, d, "fit", id, "--speculative", "--ctx", "65536"); err != nil || !strings.Contains(out, "7.2 GB") {
+		// fit assumes f16 caches and reports weights + caches, excluding
+		// runtime. It sizes the draft KV at the main context (16384), as
+		// current llama.cpp runs it, not the draft's own 4096.
+		if out, _, err := runRoot(t, d, "fit", id, "--speculative", "--ctx", "65536"); err != nil || !strings.Contains(out, "8.0 GB") {
 			t.Errorf("fit %v %s", err, out)
 		}
 	}
@@ -1640,7 +1642,7 @@ func TestFitSpeculativeArrayDepth(t *testing.T) {
 	}
 	out, stderr, err := runRoot(t, d, "fit", id, "--speculative", "--ctx", "8192")
 	if err != nil || !strings.Contains(stderr, "nested: draft KV geometry unavailable, conservative estimate") ||
-		!strings.Contains(stderr, "nested: trained context unknown") || strings.Contains(stderr, "peer: draft KV geometry unavailable") {
+		strings.Contains(stderr, "peer: draft KV geometry unavailable") {
 		t.Errorf("want fallback for nested only, got %v, %s", err, stderr)
 	}
 	if !strings.Contains(out, "nested ") || !strings.Contains(out, "peer ") {

@@ -18,6 +18,11 @@ type Capabilities struct {
 	// loads extra GGUF files (a per-layer embedding table, more shards)
 	// next to the model.
 	Shard bool
+	// DraftCtx is true when --help lists `--ctx-size-draft`. llama.cpp
+	// removed it in b9109 (May 2026, "parallel drafting support"): newer
+	// builds give the draft model the main context size and reject the
+	// flag with "invalid argument".
+	DraftCtx bool
 }
 
 // parseHelpForCaps extracts capability flags from the combined
@@ -43,6 +48,9 @@ func parseHelpForCaps(help string) Capabilities {
 		}
 		if hasHelpFlag(line, "--shard") {
 			c.Shard = true
+		}
+		if hasHelpFlag(line, "--ctx-size-draft") {
+			c.DraftCtx = true
 		}
 	}
 	return c
