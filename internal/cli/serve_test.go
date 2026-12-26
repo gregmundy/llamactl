@@ -1455,6 +1455,9 @@ func TestServeContextBudget(t *testing.T) {
 			if !strings.Contains(stderr, tc.note) {
 				t.Errorf("missing %q in %q", tc.note, stderr)
 			}
+			if tc.request == 0 && strings.Contains(stderr, "--ctx") {
+				t.Errorf("recipe default reported as a --ctx request: %q", stderr)
+			}
 			probe.runs[0].RSS++
 			if _, _, err := runRoot(t, d, args...); !errors.Is(err, ErrUserError) {
 				t.Errorf("one byte over budget: %v", err)
@@ -1509,7 +1512,7 @@ func TestDiscoveryGeometryLimit(t *testing.T) {
 	d, _, _ := makeServeDeps(t)
 	writeContextGGUF(t, d, 1025, 1<<30, 4096)
 	meta, _ := d.ModelStore.Get(context.Background(), "qwen2.5-7b-instruct")
-	ctx, layout := localContext(nil, meta, 8192)
+	ctx, layout := localContext(nil, meta, 8192, "--ctx")
 	if ctx != 4096 || len(layout.Layers) != 0 {
 		t.Errorf("discovery ctx=%d layers=%d", ctx, len(layout.Layers))
 	}

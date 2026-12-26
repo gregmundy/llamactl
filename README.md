@@ -77,20 +77,11 @@ llamactl stop qwen2.5-3b-instruct
 
 ### Trained context and memory estimates
 
-`serve` starts with a positive `--ctx` or the recipe default. It applies the lower of the known catalog ceiling and local GGUF trained limit. A larger limit never increases the request. With neither limit available, the request stands. Diagnostics explain reductions and missing metadata. The draft starts at the chosen main context and applies its own limits.
+`serve` never asks for more context than the model was trained on. It takes your `--ctx` (or the recipe default) and caps it at the lower of the model's trained context in the GGUF header and llamactl's catalog value, printing a warning when it does. If neither is known, your request stands. A `--draft` model gets its own cap, starting from the main model's context.
 
-For GGUF v2/v3, only `<general.architecture>.context_length` for the declared architecture counts, in any key order, including unfamiliar architectures. Signed and unsigned 8/16/32/64-bit integers from 1 through 16,777,216 tokens are accepted. This upper bound is a parser sanity check. Missing, invalid or unreadable metadata gives an unknown limit. Header reads stop at 64 MiB or reject more than 10,000 entries.
+The memory gate sizes the KV cache from the context the server will actually get, the model's attention geometry, the cache types and the number of slots. When the GGUF header lacks geometry, it falls back to a file-size estimate.
 
-The memory gate sizes KV from the **total** `--ctx-size` passed to the server, attention geometry, cache types and slot settings. Without geometry it uses file size and a context tier. Remote `fit` estimates at `--ctx` (default 8192) subject to a matching catalog ceiling. It has no local header and uses a per-architecture q8_0 estimate or a fixed 1 GB KV fallback. That fallback can underestimate long contexts. Server builds and allocation settings can change actual usage.
-
-The coordinator verified the following in a direct isolated CPU control on Linux x86_64 with `llama-server` b13358 (commit `08c00f2be`), outside llamactl. Flags were `-ngl 0 -np 1 -t 1 --verbosity 4` with `-c 256` then `-c 512`. Paired values follow that order.
-
-| File | Trained tokens | Allocation `n_ctx` | `/props` `default_generation_settings.n_ctx` | CPU KV (MiB) |
-| --- | ---: | --- | --- | --- |
-| stories260K.gguf | 2048 (`llama.context_length` u32 and `n_ctx_train`) | 256 / 512 | 256 / 512 | 0.16 / 0.31 |
-| stories15M-q4_0.gguf | 128 | 256 / 512 | 128 / 128 | 1.69 / 3.38 |
-
-The second model produced an overflow warning. Its slot stayed at 128 in both runs while KV doubled. On this build, slot size alone could underestimate allocation.
+`fit` works before download, so it has no GGUF header. It estimates at `--ctx` (default 8192), capped by the catalog where the repo is known, and uses a fixed 1 GB KV estimate for unknown architectures, which can be low at long contexts.
 
 ## Speculative decoding
 

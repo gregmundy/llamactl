@@ -396,7 +396,7 @@ func runFitSpeculativeAtContext(ctx context.Context, d *Deps, mainID string, lim
 		return err
 	}
 
-	mainCtx, mainLayout := localContext(d.Stderr, mainMeta, request)
+	mainCtx, mainLayout := localContext(d.Stderr, mainMeta, request, "context")
 	mainSize := installedSize(mainMeta)
 	mainKV := mainLayout.Bytes(mainCtx, defaultServerSlots, "f16", "f16")
 	mainBytes := float64(mainSize) + float64(mainKV)
@@ -428,7 +428,7 @@ func runFitSpeculativeAtContext(ctx context.Context, d *Deps, mainID string, lim
 		if candidate.Arch != mainMeta.Arch {
 			continue
 		}
-		draftCtx, draftLayout := selectLocalContext(d.Stderr, candidate, mainCtx, true)
+		draftCtx, draftLayout := selectLocalContext(d.Stderr, candidate, mainCtx, true, "draft context")
 		verdict := models.SpeculativePairAtContext(mainModel, draftModel, hw, mainCtx, draftCtx)
 		draftBytes, loadErr := draftLoad(d.Stderr, candidate, draftCtx, draftLayout, nil)
 		if loadErr != nil {
