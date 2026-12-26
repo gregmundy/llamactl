@@ -19,6 +19,8 @@ import (
 //     HF sibling names are repo-relative paths, and unsloth ships these
 //     under an MTP/ directory, so the prefix is tested against the
 //     basename and any file under an mtp/ directory counts too.
+//   - ple-: per-layer embedding table (see isPLETable), passed to
+//     llama-server with --ple next to a backbone.
 //
 // llamactl serves real model weights, not auxiliaries. Both fit and add
 // must skip these so a substring quant match like "Q8_0" doesn't return
@@ -28,7 +30,7 @@ func isAuxiliaryGGUF(filename string) bool {
 	if strings.Contains(lower, "mmproj") {
 		return true
 	}
-	if strings.HasPrefix(path.Base(lower), "mtp-") {
+	if strings.HasPrefix(path.Base(lower), "mtp-") || isPLETable(lower) {
 		return true
 	}
 	for _, dir := range strings.Split(path.Dir(lower), "/") {
@@ -37,4 +39,30 @@ func isAuxiliaryGGUF(filename string) bool {
 		}
 	}
 	return false
+}
+
+// Per-layer embedding (PLE) files. llama.cpp's converter can split a
+// model with a PLE table (Gemma 4, Qwen4-Exp) into a backbone exported
+// with --no-ple and the table exported with --ple-only; its default
+// output names carry a "no-ple-" or "ple-" prefix (conversion/base.py).
+// llama-server loads the pair with `-m backbone --ple table`. A PLE-only
+// GGUF holds exactly one tensor, per_layer_token_embd.weight
+// (src/llama-model-loader.cpp).
+const (
+	pleTablePrefix    = "ple-"
+	pleBackbonePrefix = "no-ple-"
+)
+
+// isPLETable reports whether filename is a PLE-only table. Anchored to
+// the basename prefix: "ple" alone is a substring of ordinary names.
+func isPLETable(filename string) bool {
+	return strings.HasPrefix(path.Base(strings.ToLower(filename)), pleTablePrefix)
+}
+
+// needsPLECompanion reports whether filename is a backbone exported
+// without its PLE table. Its own size understates the load, and
+// llama-server can't run it without the table, so it is not a
+// standalone model either.
+func needsPLECompanion(filename string) bool {
+	return strings.HasPrefix(path.Base(strings.ToLower(filename)), pleBackbonePrefix)
 }

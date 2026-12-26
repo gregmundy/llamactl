@@ -14,6 +14,10 @@ type Capabilities struct {
 	// v1.x folded --mlock and --no-mmap into it and rejects the old
 	// flags with "invalid argument".
 	LoadMode bool
+	// Shard is true when --help lists `--ple, --shard FNAME,...`, which
+	// loads extra GGUF files (a per-layer embedding table, more shards)
+	// next to the model.
+	Shard bool
 }
 
 // parseHelpForCaps extracts capability flags from the combined
@@ -36,7 +40,9 @@ func parseHelpForCaps(help string) Capabilities {
 	for _, line := range strings.Split(help, "\n") {
 		if hasHelpFlag(line, "--load-mode") {
 			c.LoadMode = true
-			break
+		}
+		if hasHelpFlag(line, "--shard") {
+			c.Shard = true
 		}
 	}
 	return c

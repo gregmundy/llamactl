@@ -716,3 +716,59 @@ func TestFitContextEstimate(t *testing.T) {
 		}
 	}
 }
+
+// Split-PLE repos ship a backbone exported with --no-ple and a separate
+// per-layer embedding table exported with --ple-only. Neither is a
+// standalone model: the table must never be ranked, and the backbone's
+// own size would understate what it needs (backbone + table), so fit
+// leaves both out and says why. A self-contained file in the same repo
+// still ranks normally, and `fit --install` never reaches the pair.
+func TestFit_SkipsSplitPLEFiles(t *testing.T) {
+	const pair = "org/Qwen4-Exp-GGUF"
+	const mixed = "org/gemma-4-e4b-it-GGUF"
+	hits := []hf.SearchHit{{ID: pair, Downloads: 100}, {ID: mixed}}
+	repos := map[string]hf.Repo{
+		pair: {ID: pair, Siblings: []hf.File{
+			{RFilename: "PLE/ple-Qwen4-Exp-Q8_0.gguf", LFS: &hf.LFSInfo{Size: 2_500_000_000, SHA256: "ple"}},
+			{RFilename: "no-ple-Qwen4-Exp-Q4_K_M.gguf", LFS: &hf.LFSInfo{Size: 3_100_000_000, SHA256: "backbone"}},
+		}},
+		mixed: {ID: mixed, Siblings: []hf.File{
+			{RFilename: "ple-gemma-4-e4b-it-BF16.gguf", LFS: &hf.LFSInfo{Size: 4_200_000_000, SHA256: "ple"}},
+			{RFilename: "gemma-4-e4b-it-Q4_K_M.gguf", LFS: &hf.LFSInfo{Size: 5_300_000_000, SHA256: "full"}},
+		}},
+	}
+	for _, ram := range []uint64{24 << 30, 48 << 30} {
+		d := buildFitTestDeps(t, hits, repos, hardware.Info{RAMBytes: ram})
+		out, stderr, err := runRoot(t, d, "fit", "e4b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "5.3 GB") {
+			t.Errorf("self-contained Q4_K_M missing:\n%s", out)
+		}
+		for _, aux := range []string{"2.5 GB", "3.1 GB", "4.2 GB", "BF16", pair} {
+			if strings.Contains(out, aux) {
+				t.Errorf("split-PLE file (%s) ranked as a standalone model:\n%s", aux, out)
+			}
+		}
+		if !strings.Contains(stderr, pair) || !strings.Contains(stderr, "per-layer embedding") {
+			t.Errorf("stderr should say why %s has no rows; got: %q", pair, stderr)
+		}
+
+		// --install must never reach the split-PLE pair, even though its
+		// repo is more popular. On 48 GiB the self-contained file is "ok"
+		// and gets installed; on 24 GiB it is only "tight", so nothing is.
+		d = buildFitTestDeps(t, hits, repos, hardware.Info{RAMBytes: ram})
+		d.DiskProbe = &fakeDiskProbe{free: 100 << 30}
+		dl := d.Downloader.(*fakeDownloader)
+		_, _, _ = runRoot(t, d, "fit", "e4b", "--install")
+		for _, c := range dl.Calls {
+			if c.RepoID == pair || isAuxiliaryGGUF(c.File) || needsPLECompanion(c.File) {
+				t.Errorf("%d GiB: --install downloaded %s/%s", ram>>30, c.RepoID, c.File)
+			}
+		}
+		if ram == 48<<30 && (len(dl.Calls) != 1 || dl.Calls[0].File != "gemma-4-e4b-it-Q4_K_M.gguf") {
+			t.Errorf("48 GiB: --install should download the self-contained Q4_K_M; calls: %+v", dl.Calls)
+		}
+	}
+}

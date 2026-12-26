@@ -243,16 +243,32 @@ func ensureHardware(ctx context.Context, d *Deps) (hardware.Info, error) {
 
 // findQuantFile looks for a sibling whose filename contains the quant
 // (case-insensitive) and is a .gguf file. Rejects multi-shard (-N-of-M)
-// and skips auxiliary files (mmproj, mtp-) that share a repo with the
-// real model weights but aren't themselves standalone models.
+// and skips auxiliary files (mmproj, mtp-, ple-) that share a repo with
+// the real model weights but aren't themselves standalone models.
+//
+// A backbone exported without its per-layer embedding table (no-ple-)
+// isn't standalone either: it only loads with a ple- table passed via
+// --ple, which add doesn't install. It is skipped in favor of a
+// self-contained file of the same quant, and refused when it is the
+// only match, rather than installed as a model that can't start alone.
 func findQuantFile(repo hf.Repo, quant models.Quant) (file, sha string, size int64, err error) {
 	qLower := strings.ToLower(string(quant))
 	available := make([]string, 0, len(repo.Siblings))
+	var backbones, tables []string
 	for _, s := range repo.Siblings {
 		if !strings.HasSuffix(strings.ToLower(s.RFilename), ".gguf") {
 			continue
 		}
+		if isPLETable(s.RFilename) {
+			tables = append(tables, s.RFilename)
+		}
 		if isAuxiliaryGGUF(s.RFilename) {
+			continue
+		}
+		if needsPLECompanion(s.RFilename) {
+			if strings.Contains(strings.ToLower(s.RFilename), qLower) {
+				backbones = append(backbones, s.RFilename)
+			}
 			continue
 		}
 		available = append(available, s.RFilename)
@@ -267,7 +283,24 @@ func findQuantFile(repo hf.Repo, quant models.Quant) (file, sha string, size int
 		}
 		return s.RFilename, s.LFS.SHA256, s.LFS.Size, nil
 	}
+	if len(backbones) > 0 {
+		companions := "none found in the repo"
+		if len(tables) > 0 {
+			companions = strings.Join(tables, ", ")
+		}
+		return "", "", 0, fmt.Errorf("%s in %s is a backbone without its per-layer embedding table; "+
+			"llama-server loads it only with a ple-*.gguf table passed via --ple (tables: %s). "+
+			"llamactl add installs single-file models only; pick a self-contained quant (available: %s)",
+			strings.Join(backbones, ", "), repo.ID, companions, availableOrNone(available))
+	}
 	return "", "", 0, fmt.Errorf("no %s file in %s; available: %s", quant, repo.ID, strings.Join(available, ", "))
+}
+
+func availableOrNone(files []string) string {
+	if len(files) == 0 {
+		return "none"
+	}
+	return strings.Join(files, ", ")
 }
 
 func humanFileSize(n int64) string {
