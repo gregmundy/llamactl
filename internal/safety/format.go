@@ -33,7 +33,7 @@ func memGiB(b int64) string {
 //
 // Spec §6.1/§6.2. Running entries are sorted by RSS desc so the heaviest
 // model is named first.
-func formatServeReason(modelID string, budget, used, est, mem, reserve int64, ctx int, fileSize, kvBytes int64, runs []Run, draftBytes, companionBytes int64) string {
+func formatServeReason(modelID string, budget, used, est, mem, reserve int64, ctx int, fileSize, kvBytes int64, runs []Run, draftBytes, companionBytes, promptCacheBytes int64) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "llamactl: serving %s would exceed your memory budget.\n\n", modelID)
 	if len(runs) == 0 {
@@ -64,6 +64,10 @@ func formatServeReason(modelID string, budget, used, est, mem, reserve int64, ct
 	if companionBytes > 0 {
 		fmt.Fprintf(&sb, "  companions %9s  (--ple/--shard/--mmproj files)\n", humanGiB(companionBytes))
 		est -= companionBytes
+	}
+	if promptCacheBytes > 0 {
+		fmt.Fprintf(&sb, "  prompt cache %7s  (--cache-ram: earlier conversations kept in memory)\n", humanGiB(promptCacheBytes))
+		est -= promptCacheBytes
 	}
 	if kvBytes > 0 {
 		// Estimate built from the model's own geometry.

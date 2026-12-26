@@ -31,6 +31,10 @@ type Capabilities struct {
 	// v1.x): tensors marked for it, such as Gemma 4 per-layer embedding
 	// tables, can be read from the mapped file on demand.
 	LazyMode bool
+	// CacheRAM is true when --help lists `--cache-ram N` (llama.cpp since
+	// October 2025): the server keeps earlier conversations' KV state in
+	// host memory, up to 8 GiB unless capped.
+	CacheRAM bool
 }
 
 // parseHelpForCaps extracts capability flags from the combined
@@ -65,6 +69,9 @@ func parseHelpForCaps(help string) Capabilities {
 		}
 		if hasHelpFlag(line, "--lazy-mode") {
 			c.LazyMode = true
+		}
+		if hasHelpFlag(line, "--cache-ram") {
+			c.CacheRAM = true
 		}
 	}
 	return c

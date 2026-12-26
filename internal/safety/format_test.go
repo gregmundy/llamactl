@@ -24,6 +24,7 @@ func TestFormatServeReason_RunningSet(t *testing.T) {
 		runs,
 		0, // draftBytes
 		0, // companionBytes
+		0, // promptCacheBytes
 	)
 	for _, want := range []string{
 		"would exceed your memory budget",
@@ -47,6 +48,7 @@ func TestFormatServeReason_Solo(t *testing.T) {
 		nil, // no running set
 		0,   // draftBytes
 		0,   // companionBytes
+		0,   // promptCacheBytes
 	)
 	if !strings.Contains(got, "0 B") {
 		t.Errorf("expected '0 B' for empty in-use line; got:\n%s", got)
