@@ -127,6 +127,7 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 	// a TTY) keeps users informed during the wait.
 	var (
 		rows      []fitRow
+		splitPLE  []string // repos whose no-ple- backbones were left out
 		rowsMu    sync.Mutex
 		completed atomic.Int32
 		total     = int32(len(hits))
@@ -174,6 +175,7 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 				note += ", 1 GB KV fallback"
 			}
 			var local []fitRow
+			hasBackbone := false
 			for _, f := range repo.Siblings {
 				if f.LFS == nil || f.LFS.Size < fitMinModelBytes {
 					continue
@@ -186,6 +188,12 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 					// Multimodal projector, multi-token-prediction draft, etc. —
 					// auxiliary files that share a repo with the real model weights
 					// but are not themselves a standalone model.
+					continue
+				}
+				if needsPLECompanion(f.RFilename) {
+					// Not standalone, and its size leaves out the PLE
+					// table it needs; add can't install the pair.
+					hasBackbone = true
 					continue
 				}
 				if strings.Contains(f.RFilename, "-of-") {
@@ -218,9 +226,12 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 				row.Note += ", " + note
 				local = append(local, row)
 			}
-			if len(local) > 0 {
+			if len(local) > 0 || hasBackbone {
 				rowsMu.Lock()
 				rows = append(rows, local...)
+				if hasBackbone {
+					splitPLE = append(splitPLE, hit.ID)
+				}
 				rowsMu.Unlock()
 			}
 		}(hit)
@@ -230,6 +241,10 @@ func runFit(ctx context.Context, d *Deps, query string, install bool, ctxSize, l
 		// Clear the progress line so the table output below isn't preceded
 		// by leftover spinner text.
 		fmt.Fprintf(d.Stderr, "\r%*s\r", 60, "")
+	}
+	sort.Strings(splitPLE)
+	for _, repo := range splitPLE {
+		fmt.Fprintf(d.Stderr, "llamactl: %s: skipped no-ple- backbones; each needs a separate per-layer embedding table (--ple), which `llamactl add` doesn't install\n", repo)
 	}
 
 	if len(rows) == 0 {
