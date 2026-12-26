@@ -1,6 +1,6 @@
 # llamactl — User Manual
 
-**Version:** v1.11.0
+**Version:** v1.11.1
 **Date:** 2026-12-26
 **Audience:** Product manager sign-off + end users.
 
@@ -954,6 +954,7 @@ The PRD called out the following as **out of scope** for v1. Re-elevation in lat
 | v1.9.2 | 2026-11-30 | Hotfix: llama.cpp v1.x removed `--mlock` (`error: invalid argument: --mlock`), so `serve` crash-looped for any model small enough to get it (model size + 4 GB under the usable budget). `serve` now probes `--help` for `--load-mode` and emits `--load-mode mmap+mlock` there; older builds keep `--mlock`. A passthrough `--load-mode` / `-lm` replaces the recipe's copy. |
 | v1.10.0 | 2026-12-26 | Parity with llama.cpp stable v1.2.0 and current nightlies. New: when only the unified `llama` executable is installed (or `LLAMACTL_LLAMA_SERVER_PATH` names one), `serve` runs `llama serve-child`; `llama-server` stays preferred, and `llama serve` is never launched because it hands models to llama.cpp's shared background router, which outlives `stop`. New: `--ple` / `--shard` / `--mmproj` companion files count toward the memory gate. Fix: `serve --draft` failed on every build since b9109 (May 2026), which removed `--ctx-size-draft`; the flag is now passed only to builds that list it, and the draft KV is sized at the main context. Fix: the API key is passed with `--api-key-file` (a 0600 file next to `config.yaml`) so it no longer shows in `ps` or the plist; serve each service again to switch. Fix: Gemma 4 MoE parameter counts come from the tensor sum, and `list` shows one decimal. The context warning names its real source (`--ctx`, recipe context, or draft context). |
 | v1.11.0 | 2026-12-26 | New: per-layer embedding (PLE) tables are read on demand. For `gemma4`, `qwen4exp`, `deepseek41` and `hy_v4_flash` models, in the GGUF or a `--ple`/`--shard` file, `serve` passes `--lazy-mode on` when the server lists it, leaves the table out of the memory gate, and uses `--load-mode mmap` instead of the recipe's `mmap+mlock` (llama.cpp's mlock pins a table that other weights follow). Gemma 4 E2B Q8_0 on an M5: 4.9 GiB resident before, 2.6 GiB after, same speed. A passthrough `--lazy-mode off` or a `--load-mode` with mlock keeps the table resident and counted. |
+| v1.11.1 | 2026-12-26 | Fix: `serve --detach` of a running service on its own port moved it to the next port, because the old llama-server still held the port when it was probed and was booted out right after; the service now keeps its port. Fix: the memory gate counted the running copy a detached re-serve replaces, so a model using most of the budget refused its own restart. Foreground serves still count it. |
 
 ---
 
