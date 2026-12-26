@@ -346,3 +346,50 @@ func TestListNormalizesLegacyArch(t *testing.T) {
 		t.Errorf("mistral-7b-v0.3 Arch=%q, want %q", mistral.Arch, models.ArchLlama3)
 	}
 }
+
+// Gemma 4 entries recorded before MoE-aware counting stored the dense-formula
+// estimate (4.64 B for 26B-A4B). list re-derives them from the tensor table.
+func TestListHealsStaleGemma4MoEParams(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "IQ4_XS.gguf")
+	tensors := []gguftest.Tensor{{Name: "token_embd.weight", Dims: []uint64{2816, 262144}}}
+	for b := 0; b < 30; b++ {
+		tensors = append(tensors, gguftest.Tensor{Name: "blk.0.ffn_gate_up_exps.weight", Dims: []uint64{2816, 1408, 128}})
+	}
+	raw := gguftest.BuildWithTensors(t, 3, tensors,
+		gguftest.KV{Key: "general.architecture", Type: gguftest.TypeString, Value: "gemma4"},
+		gguftest.KV{Key: "gemma4.block_count", Type: gguftest.TypeU32, Value: uint32(30)},
+	)
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := newFakeModelStore()
+	_ = store.Put(context.Background(), models.Metadata{
+		ID: "gemma-4-26b-a4b-it", Quant: "IQ4_XS", GGUFPath: path, SizeBytes: int64(len(raw)),
+		Arch: models.ArchGemma4, ParamsB: 4.640407552,
+	})
+	out, _, err := runRoot(t, &Deps{ModelStore: store, FS: OSFileSystem{}}, "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2816*262144 + 30*2816*1408*128 = 15.97 B
+	if !strings.Contains(out, "16 B") || strings.Contains(out, "4.64") {
+		t.Errorf("want healed '16 B', got:\n%s", out)
+	}
+	if got, _ := store.Get(context.Background(), "gemma-4-26b-a4b-it"); got.ParamsB < 15.9 || got.ParamsB > 16.0 {
+		t.Errorf("stored ParamsB = %v, want ~15.97", got.ParamsB)
+	}
+}
+
+func TestListRoundsParamsToOneDecimal(t *testing.T) {
+	store := newFakeModelStore()
+	_ = store.Put(context.Background(), models.Metadata{
+		ID: "odd-params", Quant: models.Q4_K_M, GGUFPath: "/nonexistent.gguf", Arch: models.ArchLlama3, ParamsB: 7.6159,
+	})
+	out, _, err := runRoot(t, &Deps{ModelStore: store, FS: OSFileSystem{}}, "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "7.6 B") || strings.Contains(out, "7.6159") {
+		t.Errorf("want '7.6 B', got:\n%s", out)
+	}
+}

@@ -3,6 +3,7 @@ package gguf_test
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/gregmundy/llamactl/internal/gguf"
@@ -141,4 +142,42 @@ func paramsBFor(t *testing.T, arch string, tokenEmbdDims []uint64, blocks uint32
 		t.Fatal(err)
 	}
 	return float64(h.ParamsCount) / 1e9
+}
+
+// A complete tensor table is summed exactly, so mixture-of-experts weights
+// (3D expert tensors) count. Gemma 4 26B-A4B shapes: 30 blocks, hidden 2816,
+// 128 experts of width 704. The dense token_embd formula alone gives ~4.6 B.
+func TestParamsMoETensorSum(t *testing.T) {
+	const hidden, vocab, blocks, experts, expertFF = 2816, 262144, 30, 128, 704
+	tensors := []gguftest.Tensor{{Name: "token_embd.weight", Dims: []uint64{hidden, vocab}}}
+	want := uint64(hidden * vocab)
+	for b := 0; b < blocks; b++ {
+		for _, name := range []string{"ffn_gate_exps", "ffn_up_exps"} {
+			tensors = append(tensors, gguftest.Tensor{Name: blkName(b, name), Dims: []uint64{hidden, expertFF, experts}})
+			want += hidden * expertFF * experts
+		}
+		tensors = append(tensors, gguftest.Tensor{Name: blkName(b, "ffn_down_exps"), Dims: []uint64{expertFF, hidden, experts}})
+		want += expertFF * hidden * experts
+		tensors = append(tensors, gguftest.Tensor{Name: blkName(b, "attn_q"), Dims: []uint64{hidden, hidden}})
+		want += hidden * hidden
+	}
+	raw := gguftest.BuildWithTensors(t, 3, tensors,
+		gguftest.KV{Key: "general.architecture", Type: gguftest.TypeString, Value: "gemma4"},
+		gguftest.KV{Key: "gemma4.block_count", Type: gguftest.TypeU32, Value: uint32(blocks)},
+	)
+	path := filepath.Join(t.TempDir(), "gemma4-moe.gguf")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h, err := gguf.ReadHeaderWithTensors(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.ParamsCount != want {
+		t.Errorf("ParamsCount=%d (%.2f B), want exact tensor sum %d (%.2f B)", h.ParamsCount, float64(h.ParamsCount)/1e9, want, float64(want)/1e9)
+	}
+}
+
+func blkName(b int, name string) string {
+	return "blk." + strconv.Itoa(b) + "." + name + ".weight"
 }
