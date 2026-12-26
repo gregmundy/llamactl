@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
+	"strconv"
 	"text/tabwriter"
 
 	"github.com/gregmundy/llamactl/internal/gguf"
@@ -48,12 +50,14 @@ func runList(ctx context.Context, d *Deps) error {
 
 		// Self-heal: if metadata has no ParamsB but the GGUF file exists,
 		// re-parse the header and write back any values that were missing.
-		if m.ParamsB == 0 && m.GGUFPath != "" {
+		// Gemma 4 entries are re-derived too: before tensor-sum counting they
+		// stored a dense estimate that ignored MoE experts (26B-A4B as 4.6 B).
+		if (m.ParamsB == 0 || m.Arch == models.ArchGemma4) && m.GGUFPath != "" {
 			if _, statErr := os.Stat(m.GGUFPath); statErr == nil {
 				if h, perr := gguf.ReadHeaderWithTensors(m.GGUFPath); perr == nil {
 					changed := false
-					if h.ParamsCount > 0 {
-						m.ParamsB = float64(h.ParamsCount) / 1e9
+					if p := float64(h.ParamsCount) / 1e9; p > 0 && math.Abs(p-m.ParamsB) > 0.01*p {
+						m.ParamsB = p
 						changed = true
 					}
 					if m.Arch == "" && h.Architecture != "" {
@@ -81,7 +85,7 @@ func runList(ctx context.Context, d *Deps) error {
 		}
 		params := "?"
 		if m.ParamsB > 0 {
-			params = fmt.Sprintf("%g B", m.ParamsB)
+			params = formatParamsB(m.ParamsB)
 		}
 		lastServed := ""
 		if !m.LastServedAt.IsZero() {
@@ -91,4 +95,14 @@ func runList(ctx context.Context, d *Deps) error {
 			m.ID, m.Quant, params, size, m.GGUFPath, m.AddedAt.Format("2006-01-02"), lastServed)
 	}
 	return tw.Flush()
+}
+
+// formatParamsB shows at most one decimal ("7.6 B", "12 B", "0.6 B"); raw
+// estimates like 4.640407552 are noise at that precision.
+func formatParamsB(b float64) string {
+	r := math.Round(b*10) / 10
+	if r == 0 {
+		return fmt.Sprintf("%.2g B", b)
+	}
+	return strconv.FormatFloat(r, 'f', -1, 64) + " B"
 }

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -278,49 +279,74 @@ func parseHeaderWithTensors(r io.Reader) (Header, error) {
 	if walkCount > maxTensors {
 		walkCount = maxTensors
 	}
+	// Sum every tensor's element count: exact, and it counts 3D expert
+	// tensors that the per-arch token_embd formulas know nothing about
+	// (Gemma 4 26B-A4B read as 4.6 B). The formula remains the fallback
+	// for truncated walks and synthetic files with no block tensors.
+	var sum uint64
+	sumOK, sawBlock := true, false
+	hiddenDim, vocabSize := 0, 0
+	estimate := func() Header {
+		if sumOK && sawBlock && sum > 0 {
+			h.ParamsCount = sum
+			return h
+		}
+		if formula, ok := paramsBFromTokenEmbd[h.Architecture]; ok && formula != nil && hiddenDim > 0 {
+			if paramsB := formula(hiddenDim, vocabSize, h.BlockCount); paramsB > 0 {
+				h.ParamsCount = uint64(paramsB * 1e9)
+			}
+		}
+		return h
+	}
 	for i := uint64(0); i < walkCount; i++ {
 		name, err := readString(br)
 		if err != nil {
-			return h, nil // ran past available data; leave ParamsCount=0
+			sumOK = false
+			return estimate(), nil
 		}
 		var nDims uint32
-		if err := binary.Read(br, binary.LittleEndian, &nDims); err != nil {
-			return h, nil
-		}
-		if nDims > 8 { // sanity cap on dimensions
-			return h, nil
+		if err := binary.Read(br, binary.LittleEndian, &nDims); err != nil || nDims > 8 {
+			sumOK = false
+			return estimate(), nil
 		}
 		dims := make([]uint64, nDims)
 		for j := range dims {
 			if err := binary.Read(br, binary.LittleEndian, &dims[j]); err != nil {
-				return h, nil
+				sumOK = false
+				return estimate(), nil
 			}
 		}
 		var tensorType uint32
-		if err := binary.Read(br, binary.LittleEndian, &tensorType); err != nil {
-			return h, nil
-		}
 		var offset uint64
-		if err := binary.Read(br, binary.LittleEndian, &offset); err != nil {
-			return h, nil
+		if binary.Read(br, binary.LittleEndian, &tensorType) != nil || binary.Read(br, binary.LittleEndian, &offset) != nil {
+			sumOK = false
+			return estimate(), nil
 		}
-		if name == "token_embd.weight" {
+		if name == "token_embd.weight" && len(dims) >= 2 {
 			// GGUF stores token_embd.weight as [hidden_dim, vocab_size].
-			if len(dims) < 2 {
-				return h, nil
+			hiddenDim, vocabSize = int(dims[0]), int(dims[1])
+		}
+		if strings.HasPrefix(name, "blk.") {
+			sawBlock = true
+		}
+		n := uint64(1)
+		for _, d := range dims {
+			if d != 0 && n > math.MaxUint64/d {
+				sumOK = false
+				break
 			}
-			hiddenDim := int(dims[0])
-			vocabSize := int(dims[1])
-			if formula, ok := paramsBFromTokenEmbd[h.Architecture]; ok && formula != nil {
-				paramsB := formula(hiddenDim, vocabSize, h.BlockCount)
-				if paramsB > 0 {
-					h.ParamsCount = uint64(paramsB * 1e9)
-				}
-			}
-			return h, nil
+			n *= d
+		}
+		if sumOK && sum <= math.MaxUint64-n {
+			sum += n
+		} else {
+			sumOK = false
 		}
 	}
-	return h, nil
+	if walkCount < h.TensorCount {
+		sumOK = false // capped walk: the sum would be partial
+	}
+	return estimate(), nil
 }
 
 func readString(r io.Reader) (string, error) {
